@@ -272,7 +272,12 @@ if [ ! -f .env ]; then
           set_env "$KEY_VAR" "$API_KEY"
           DECLINED_ENV_KEY="$KEY_VAR"
         else
-          echo "Skipped — preflight below will ask again / remind you."
+          if [ "$PROVIDER" = openai-compatible ]; then
+            DECLINED_ENV_KEY="$KEY_VAR"
+            echo "Skipped — continuing with keyless self-hosted access."
+          else
+            echo "Skipped — preflight below will ask again / remind you."
+          fi
         fi
       fi
     else
@@ -371,6 +376,9 @@ elif [ -n "$PREFLIGHT_KEY_VAR" ]; then
     elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
       DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
       echo "Environment use declined — using ${PREFLIGHT_KEY_VAR} from .env instead."
+    elif [ "$PREFLIGHT_PROVIDER" = openai-compatible ]; then
+      DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
+      echo "Environment use declined — continuing with keyless self-hosted access."
     else
       echo "${PREFLIGHT_KEY_VAR} environment use declined and no value stored in .env." >&2
       echo "Fix either way, then re-run deploy:" >&2

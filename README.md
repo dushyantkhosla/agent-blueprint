@@ -134,6 +134,25 @@ npm run dev
 
 Then open http://localhost:5173. For a production-style check: `npm run check && npm run build && npm start`.
 
+### Self-hosted OpenAI-compatible models
+
+The Agent can use an OpenAI-compatible server (for example, a LAN endpoint, Ollama, LM Studio, or
+llama.cpp) by setting these values in the root `.env`:
+
+```env
+MODEL_PROVIDER=openai-compatible
+MODEL_ID=auto:zukr
+MODEL_BASE_URL=http://192.168.1.42:3001/v1
+MODEL_API_KEY=
+```
+
+`MODEL_API_KEY` is optional for local servers. For production, Compose passes these settings to the
+Agent container; `pnpm dev` loads them from the same root `.env`. The configured URL must be reachable
+from the Agent process/container, and the server must expose an OpenAI-compatible Chat Completions
+endpoint at `/chat/completions`. Local servers that bind only to `127.0.0.1` on the host are not
+reachable from the production Agent container; bind the server to an address reachable on the LAN or
+the Docker host network instead.
+
 ## Repository layout
 
 ```text

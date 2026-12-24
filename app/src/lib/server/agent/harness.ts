@@ -1,7 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import type { Context } from '@earendil-works/chord/context';
 import {
   createRegistry,
@@ -22,21 +21,12 @@ import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { loadWorkspaceExtensions } from './loader';
 import { memoizeRetryable } from './memoize';
 import { closeHistoryDb, createMemoryTools, MemoryDoc } from './memory';
+import { createAgentModels } from './models';
 import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
-const MODEL_PROVIDER = process.env.MODEL_PROVIDER || process.env.PI_PROVIDER || inferProvider();
-
-function inferProvider(): string {
-  if (process.env.OPENAI_API_KEY) return 'openai';
-  if (process.env.ANTHROPIC_API_KEY) return 'anthropic';
-  if (process.env.OPENCODE_API_KEY) return 'opencode-go';
-  if (process.env.OPENROUTER_API_KEY) return 'openrouter';
-  if (process.env.DEEPSEEK_API_KEY) return 'deepseek';
-  return 'openai';
-}
 
 export type AgentRuntime = {
   harness: Harness;
@@ -73,11 +63,9 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   mkdirSync(DATA_DIR, { recursive: true });
   mkdirSync(join(WORKSPACE_DIR, 'artifacts'), { recursive: true });
   const pathWithBin = ensureBinOnPath(WORKSPACE_DIR);
-  const models = builtinModels();
-  // Fall back to the provider's first catalog model when MODEL_ID is omitted.
-  const modelId = process.env.MODEL_ID || process.env.PI_MODEL || models.getModels(MODEL_PROVIDER)[0]?.id || 'gpt-4o-mini';
-  if (!models.getModel(MODEL_PROVIDER, modelId)) {
-    console.warn(`[agent] model ${MODEL_PROVIDER}/${modelId} is not in the catalog; check MODEL_PROVIDER/MODEL_ID.`);
+  const { models, modelProvider, modelId } = createAgentModels();
+  if (!models.getModel(modelProvider, modelId)) {
+    console.warn(`[agent] model ${modelProvider}/${modelId} is not in the catalog; check MODEL_PROVIDER/MODEL_ID.`);
   }
 
   const registry = createRegistry();
@@ -174,13 +162,13 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     process.on(signal, () => void shutdownAndExit(0));
   }
 
-  console.log(`[agent] ${AGENT_NAME} ready — model ${MODEL_PROVIDER}/${modelId}`);
+  console.log(`[agent] ${AGENT_NAME} ready — model ${modelProvider}/${modelId}`);
   if (loadedExtensions.loaded.length) console.log(`[agent] workspace extensions: ${loadedExtensions.loaded.join(', ')}`);
   console.log(`[agent] open ${process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`}`);
 
   return {
     harness, registry, workspaceDir: WORKSPACE_DIR, dataDir: DATA_DIR,
-    agentName: AGENT_NAME, modelProvider: MODEL_PROVIDER, modelId,
+    agentName: AGENT_NAME, modelProvider, modelId,
     extensionErrors: loadedExtensions.errors
   };
 }

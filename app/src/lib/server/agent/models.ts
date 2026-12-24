@@ -4,6 +4,21 @@ import { createProvider } from '@earendil-works/pi-ai/models';
 
 const SELF_HOSTED_PROVIDER = 'openai-compatible';
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+type OpenAICompletionsApi = ReturnType<typeof openAICompletionsApi>;
+const withoutAuthorization: typeof globalThis.fetch = (input, init) => {
+  const headers = new Headers(init?.headers);
+  headers.delete('authorization');
+  return globalThis.fetch(input, { ...init, headers });
+};
+
+function keylessOpenAICompletionsApi(api: OpenAICompletionsApi): OpenAICompletionsApi {
+  return {
+    ...api,
+    stream: (model, context, options) => api.stream(model, context, { ...options, fetch: withoutAuthorization }),
+    streamSimple: (model, context, options) =>
+      api.streamSimple(model, context, { ...options, fetch: withoutAuthorization })
+  };
+}
 
 export type AgentModelsConfig = {
   models: ReturnType<typeof builtinModels>;
@@ -31,12 +46,13 @@ export function createAgentModels(env: Record<string, string | undefined> = proc
     if (!['http:', 'https:'].includes(parsedBaseUrl.protocol)) {
       throw new Error('MODEL_BASE_URL must be a valid HTTP or HTTPS URL.');
     }
+    const normalizedBaseUrl = parsedBaseUrl.toString().replace(/\/$/, '');
 
     const apiKey = env.MODEL_API_KEY?.trim();
     models.setProvider(createProvider({
       id: SELF_HOSTED_PROVIDER,
       name: 'Self-hosted OpenAI-compatible',
-      baseUrl: parsedBaseUrl.toString().replace(/\/$/, ''),
+      baseUrl: normalizedBaseUrl,
       auth: {
         apiKey: {
           name: 'Self-hosted API key',
@@ -55,14 +71,14 @@ export function createAgentModels(env: Record<string, string | undefined> = proc
         name: modelId,
         api: 'openai-completions',
         provider: SELF_HOSTED_PROVIDER,
-        baseUrl: parsedBaseUrl.toString().replace(/\/$/, ''),
+        baseUrl: normalizedBaseUrl,
         reasoning: false,
         input: ['text'],
         contextWindow: 32768,
         maxTokens: 4096,
         cost: ZERO_COST
       }],
-      api: openAICompletionsApi()
+      api: apiKey ? openAICompletionsApi() : keylessOpenAICompletionsApi(openAICompletionsApi())
     }));
 
     return { models, modelProvider, modelId };

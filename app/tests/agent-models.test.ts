@@ -110,7 +110,7 @@ describe('createAgentModels', () => {
       await keylessConfig.models.completeSimple(keylessModel, {
         messages: [{ role: 'user', content: 'ping', timestamp: 0 }]
       });
-      assert.equal(authorization, 'Bearer local');
+      assert.equal(authorization, undefined, 'keyless requests do not send an Authorization header');
       assert.match(requestBody, /"model":"auto:zukr"/);
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

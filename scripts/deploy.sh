@@ -358,7 +358,8 @@ set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 # .env. Otherwise fail here with instructions instead of deploying broken.
 PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2- || true)
 PREFLIGHT_KEY_VAR=$(provider_key_var "$PREFLIGHT_PROVIDER")
-if [ "$PREFLIGHT_PROVIDER" = openai-compatible ] && [ -z "${!PREFLIGHT_KEY_VAR:-}" ] \
+if [ "$PREFLIGHT_PROVIDER" = openai-compatible ] \
+  && { [ -z "${!PREFLIGHT_KEY_VAR:-}" ] || [ "${DECLINED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; } \
   && ! grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
   echo "MODEL_API_KEY is optional for self-hosted OpenAI-compatible providers."
 elif [ -n "$PREFLIGHT_KEY_VAR" ]; then

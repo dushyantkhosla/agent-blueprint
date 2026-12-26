@@ -1,0 +1,10 @@
+services:
+  web:
+    networks:
+      - agent-net
+      - proxy-net
+
+networks:
+  proxy-net:
+    name: caddy_net
+    external: true

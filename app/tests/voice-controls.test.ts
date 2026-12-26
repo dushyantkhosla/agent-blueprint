@@ -10,6 +10,7 @@ const sessionSource = readFileSync(
   'utf8'
 );
 const pageSource = readFileSync(new URL('../src/routes/voice/+page.svelte', import.meta.url), 'utf8');
+const transcriptSource = readFileSync(new URL('../src/lib/components/VoiceTranscript.svelte', import.meta.url), 'utf8');
 
 describe('voice playback controls', () => {
   it('sends continue, pause and tap frames and tracks gateway playback state', () => {
@@ -35,7 +36,9 @@ describe('voice playback controls', () => {
     assert.match(pageSource, /session\.pausePlayback\(\)/);
     assert.match(pageSource, /session\.tapSentence\(/);
     assert.ok(pageSource.includes('Continue'));
-    assert.ok(pageSource.includes('data-sentence-id'));
+    assert.ok(pageSource.includes('<VoiceTranscript'));
+    assert.ok(transcriptSource.includes('dataset.sentenceId'));
+    assert.ok(transcriptSource.includes('onTap(match.id)'));
     assert.ok(pageSource.includes('session.continuationAvailable'));
   });
 });

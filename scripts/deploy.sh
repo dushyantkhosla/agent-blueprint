@@ -128,7 +128,6 @@ provider_key_var() {
     opencode-go) echo OPENCODE_API_KEY ;;
     openrouter) echo OPENROUTER_API_KEY ;;
     deepseek) echo DEEPSEEK_API_KEY ;;
-    openai-compatible) echo MODEL_API_KEY ;;
     *) echo "" ;;
   esac
 }
@@ -230,14 +229,13 @@ if [ ! -f .env ]; then
 
     section "Model provider"
     echo "  1) openai       2) anthropic    3) opencode-go"
-    echo "  4) openrouter   5) deepseek     6) self-hosted OpenAI-compatible"
+    echo "  4) openrouter   5) deepseek"
     read -r -p "Provider number [3]: " choice
     case "${choice:-3}" in
       1) PROVIDER=openai;       DEFAULT_MODEL=gpt-4o-mini;                  KEY_VAR=OPENAI_API_KEY ;;
       2) PROVIDER=anthropic;    DEFAULT_MODEL=claude-sonnet-4-5;            KEY_VAR=ANTHROPIC_API_KEY ;;
       4) PROVIDER=openrouter;   DEFAULT_MODEL=anthropic/claude-sonnet-4.5;  KEY_VAR=OPENROUTER_API_KEY ;;
       5) PROVIDER=deepseek;     DEFAULT_MODEL=deepseek-chat;                KEY_VAR=DEEPSEEK_API_KEY ;;
-      6) PROVIDER=openai-compatible; DEFAULT_MODEL="";                       KEY_VAR=MODEL_API_KEY ;;
       *) PROVIDER=opencode-go;  DEFAULT_MODEL=deepseek-v4.1-flash;          KEY_VAR=OPENCODE_API_KEY ;;
     esac
     set_env MODEL_PROVIDER "$PROVIDER"
@@ -247,14 +245,6 @@ if [ ! -f .env ]; then
       echo "MODEL_ID is required."
     done
     set_env MODEL_ID "$MODEL_ID"
-    if [ "$PROVIDER" = openai-compatible ]; then
-      while :; do
-        prompt_default MODEL_BASE_URL_VALUE "MODEL_BASE_URL (include /v1)" ""
-        [ -n "$MODEL_BASE_URL_VALUE" ] && break
-        echo "MODEL_BASE_URL is required."
-      done
-      set_env MODEL_BASE_URL "$MODEL_BASE_URL_VALUE"
-    fi
     section "Provider API key"
     # Provider key: if set in the host environment, tell the user and ask
     # before using it directly (compose interpolation; nothing written to
@@ -272,12 +262,7 @@ if [ ! -f .env ]; then
           set_env "$KEY_VAR" "$API_KEY"
           DECLINED_ENV_KEY="$KEY_VAR"
         else
-          if [ "$PROVIDER" = openai-compatible ]; then
-            DECLINED_ENV_KEY="$KEY_VAR"
-            echo "Skipped — continuing with keyless self-hosted access."
-          else
-            echo "Skipped — preflight below will ask again / remind you."
-          fi
+          echo "Skipped — preflight below will ask again / remind you."
         fi
       fi
     else
@@ -363,11 +348,7 @@ set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 # .env. Otherwise fail here with instructions instead of deploying broken.
 PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2- || true)
 PREFLIGHT_KEY_VAR=$(provider_key_var "$PREFLIGHT_PROVIDER")
-if [ "$PREFLIGHT_PROVIDER" = openai-compatible ] \
-  && { [ -z "${!PREFLIGHT_KEY_VAR:-}" ] || [ "${DECLINED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; } \
-  && ! grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
-  echo "MODEL_API_KEY is optional for self-hosted OpenAI-compatible providers."
-elif [ -n "$PREFLIGHT_KEY_VAR" ]; then
+if [ -n "$PREFLIGHT_KEY_VAR" ]; then
   if [ -n "${!PREFLIGHT_KEY_VAR:-}" ] && [ "${DECLINED_ENV_KEY:-}" != "$PREFLIGHT_KEY_VAR" ]; then
     if [ "${APPROVED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; then
       : # already announced + approved during setup this run; stay quiet
@@ -376,9 +357,6 @@ elif [ -n "$PREFLIGHT_KEY_VAR" ]; then
     elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
       DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
       echo "Environment use declined — using ${PREFLIGHT_KEY_VAR} from .env instead."
-    elif [ "$PREFLIGHT_PROVIDER" = openai-compatible ]; then
-      DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
-      echo "Environment use declined — continuing with keyless self-hosted access."
     else
       echo "${PREFLIGHT_KEY_VAR} environment use declined and no value stored in .env." >&2
       echo "Fix either way, then re-run deploy:" >&2

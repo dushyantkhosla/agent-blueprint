@@ -52,3 +52,13 @@ Note: app tests that import `@sveltejs/kit` routes fail if `app/node_modules` is
 - Wire frames/constants are pinned in `contracts/voice-contract.json` — update it (and its
   contract tests on both sides) whenever frames, kinds, or the marker change.
 - The marker inside fenced code is code content, not a boundary.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as Markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: read the root `GLOSSARY.md` and relevant ADRs in `docs/adr/`. See `docs/agents/domain.md`.

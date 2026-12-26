@@ -134,24 +134,22 @@ npm run dev
 
 Then open http://localhost:5173. For a production-style check: `npm run check && npm run build && npm start`.
 
-### Self-hosted OpenAI-compatible models
+### Provider selector
 
-The Agent can use an OpenAI-compatible server (for example, a LAN endpoint, Ollama, LM Studio, or
-llama.cpp) by setting these values in the root `.env`:
+The Chat header has a provider selector (for example, OpenAI or Opencode GO). The provider
+catalog and default model IDs live in `app/src/lib/server/agent/providers.ts`; the UI shows only
+provider names. Changing the provider applies to the next LLM call (the open conversation is updated
+immediately; other conversations pick it up on their next submit). The provider chosen in guided
+setup (`MODEL_PROVIDER`/`MODEL_ID` in the root `.env`) is the initial active provider, and its
+`MODEL_ID` overrides that provider's catalog model ID; the other UI providers use their catalog
+model IDs.
 
-```env
-MODEL_PROVIDER=openai-compatible
-MODEL_ID=auto:zukr
-MODEL_BASE_URL=http://192.168.1.42:3001/v1
-MODEL_API_KEY=
-```
-
-`MODEL_API_KEY` is optional for local servers. For production, Compose passes these settings to the
-Agent container; `pnpm dev` loads them from the same root `.env`. The configured URL must be reachable
-from the Agent process/container, and the server must expose an OpenAI-compatible Chat Completions
-endpoint at `/chat/completions`. Local servers that bind only to `127.0.0.1` on the host are not
-reachable from the production Agent container; bind the server to an address reachable on the LAN or
-the Docker host network instead.
+When a model request ends in an error, the agent retries on the provider's fallback chain. Opencode GO
+tries these free models in order when its monthly usage limit is reached:
+`opencode/deepseek-v4.1-flash-free`, `opencode/muse-ember-1.1-free`,
+`opencode-go/iceman-contributor-free`, `opencode-go/beam-contributor`. Set `MODEL_FALLBACKS`
+(comma-separated `provider/model`) to override the chain; the fallback response is recorded in the
+transcript under the fallback model and the switch is logged.
 
 ## Repository layout
 

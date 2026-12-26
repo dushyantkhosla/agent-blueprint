@@ -31,11 +31,13 @@ const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
 export type AgentRuntime = {
   harness: Harness;
   registry: Registry;
+  models: ReturnType<typeof createAgentModels>['models'];
   workspaceDir: string;
   dataDir: string;
   agentName: string;
   modelProvider: string;
   modelId: string;
+  activeProvider: string;
   extensionErrors: string[];
 };
 
@@ -167,8 +169,8 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   console.log(`[agent] open ${process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`}`);
 
   return {
-    harness, registry, workspaceDir: WORKSPACE_DIR, dataDir: DATA_DIR,
-    agentName: AGENT_NAME, modelProvider, modelId,
+    harness, registry, models, workspaceDir: WORKSPACE_DIR, dataDir: DATA_DIR,
+    agentName: AGENT_NAME, modelProvider, modelId, activeProvider: modelProvider,
     extensionErrors: loadedExtensions.errors
   };
 }

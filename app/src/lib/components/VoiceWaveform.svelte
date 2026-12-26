@@ -9,8 +9,8 @@
     energy?: number;
   } = $props();
 
-  // Distinct silhouettes: thin, lively emerald bars for the user; wider,
-  // slower, dark bars for the assistant; quiet low bars/dots otherwise.
+  // Distinct silhouettes: thin, lively ink bars for the user; wider, slower
+  // clay (primary) bars for the assistant; quiet low bars/dots otherwise.
   const userShapes = [0.32, 0.55, 0.78, 0.95, 0.72, 1, 0.72, 0.95, 0.78, 0.55, 0.32];
   const agentShapes = [0.5, 0.85, 1, 0.85, 0.5];
   const quietShapes = [0.45, 0.75, 1, 0.75, 0.45];
@@ -21,27 +21,27 @@
 </script>
 
 <div
-  class="relative flex h-48 w-full max-w-[22rem] items-center justify-center sm:h-56"
+  class="relative flex h-44 w-full max-w-[20rem] items-center justify-center sm:h-52"
   data-mode={mode}
   data-testid="voice-waveform"
   aria-hidden="true"
 >
   {#if mode === 'user'}
     <div
-      class="wave-glow absolute h-40 w-40 rounded-full bg-emerald-500/15 blur-2xl"
+      class="wave-glow absolute h-40 w-40 rounded-full bg-foreground/10 blur-2xl"
       style={`transform: scale(${0.85 + clamped * 0.5})`}
     ></div>
     <div class="relative flex h-36 items-center gap-1.5 sm:gap-2">
       {#each userHeights as height, i (i)}
         <span
-          class="user-bar w-1.5 rounded-full bg-emerald-500 shadow-[0_0_14px_rgba(16,185,129,0.35)] sm:w-2"
+          class="user-bar w-1.5 rounded-full bg-foreground/80 sm:w-2"
           style={`height:${height}px; --i:${i}`}
         ></span>
       {/each}
     </div>
   {:else if mode === 'agent'}
     <div
-      class="wave-glow absolute h-44 w-44 rounded-full bg-primary/10 blur-2xl"
+      class="wave-glow absolute h-44 w-44 rounded-full bg-primary/15 blur-2xl"
       style={`transform: scale(${0.9 + clamped * 0.5})`}
     ></div>
     <div class="relative flex h-36 items-center gap-3.5 sm:gap-4">
@@ -62,7 +62,7 @@
     <div class="flex h-32 items-center gap-2">
       {#each quietShapes as shape, i (i)}
         <span
-          class="listening-bar w-1.5 rounded-full bg-emerald-500/50"
+          class="listening-bar w-1.5 rounded-full bg-foreground/35"
           style={`height:${Math.round(8 + shape * 14)}px; --i:${i}`}
         ></span>
       {/each}

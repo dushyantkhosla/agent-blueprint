@@ -4,6 +4,7 @@ import { validateMessageContent } from '$lib/server/message-limit';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { RequestHandler } from './$types';
 import { getRuntime } from '$lib/server/agent/harness';
+import { resolveActiveModel } from '$lib/server/agent/providers.ts';
 
 export const POST: RequestHandler = async ({ params, request }) => {
   const runtime = await getRuntime();
@@ -25,6 +26,8 @@ export const POST: RequestHandler = async ({ params, request }) => {
   const requestId = typeof body.requestId === 'string' && body.requestId ? body.requestId : undefined;
 
   try {
+    // The UI provider choice is global and applies to the next LLM call.
+    await conversation.configure({ model: resolveActiveModel(runtime) }, BACKGROUND_CONTEXT);
     const submission = await conversation.submit(
       { type: 'input', content, whenBusy, ...(requestId ? { requestId } : {}) },
       BACKGROUND_CONTEXT

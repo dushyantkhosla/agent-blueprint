@@ -1,15 +1,18 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getRuntime } from '$lib/server/agent/harness';
+import { activeProviderName, resolveActiveModel } from '$lib/server/agent/providers.ts';
 
 export const GET: RequestHandler = async () => {
   try {
     const runtime = await getRuntime();
+    const model = resolveActiveModel(runtime);
     return json({
       status: 'ok',
       ready: true,
       agent: runtime.agentName,
-      model: `${runtime.modelProvider}/${runtime.modelId}`,
+      provider: activeProviderName(runtime),
+      model: `${model.provider}/${model.modelId}`,
       workspace: runtime.workspaceDir
     });
   } catch (error) {

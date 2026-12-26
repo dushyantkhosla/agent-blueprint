@@ -1,18 +1,40 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { ArrowLeft, Brain, LoaderCircle, MessageSquare, Mic, RotateCcw } from '@lucide/svelte';
-  import Markdown from '$lib/components/Markdown.svelte';
-  import ThemeToggle from '$lib/components/ThemeToggle.svelte';
+  import {
+    ArrowLeft,
+    AudioLines,
+    Brain,
+    Check,
+    ChevronDown,
+    LoaderCircle,
+    LogOut,
+    Menu,
+    MessageSquare,
+    Mic,
+    Monitor,
+    Moon,
+    RotateCcw,
+    Sun
+  } from '@lucide/svelte';
+  import VoiceTranscript from '$lib/components/VoiceTranscript.svelte';
   import VoiceWaveform from '$lib/components/VoiceWaveform.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
+  import * as Collapsible from '$lib/components/ui/collapsible';
   import { Dialog } from '$lib/components/ui/dialog';
+  import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger
+  } from '$lib/components/ui/dropdown-menu';
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
-  import { renderMarkdownInline } from '$lib/markdown';
   import { buildVoiceAnswerView } from '$lib/voice/reply-display';
+  import { theme, type ThemePreference } from '$lib/theme.svelte';
   import type { MemoryItem } from '$lib/types';
 
   type WaveMode = 'idle' | 'listening' | 'user' | 'agent' | 'processing' | 'error';
@@ -36,6 +58,14 @@
   let memory = $state<MemoryItem[]>([]);
   let memoryLoading = $state(false);
   let memoryError = $state('');
+  let agentName = $state('');
+  let transcriptOpen = $state(false);
+
+  const themeOptions: Array<{ value: ThemePreference; label: string; icon: typeof Sun }> = [
+    { value: 'light', label: 'Light', icon: Sun },
+    { value: 'dark', label: 'Dark', icon: Moon },
+    { value: 'system', label: 'System', icon: Monitor }
+  ];
 
   function consumeLandingGreeting(): boolean {
     let fromQuery = false;
@@ -140,7 +170,7 @@
     bootError = '';
     try {
       const greet = consumeLandingGreeting();
-      const selected = await resolveSelectedConversation();
+      const [selected] = await Promise.all([resolveSelectedConversation(), loadHealth()]);
       session.connect(selected.id, { greet });
     } catch (error) {
       bootError = textOfError(error);
@@ -154,6 +184,23 @@
     const data = (await response.json().catch(() => ({}))) as T & { error?: string };
     if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
     return data;
+  }
+
+  async function loadHealth() {
+    try {
+      const data = await api<{ agent?: string }>('/api/health');
+      if (data.agent) agentName = data.agent;
+    } catch {
+      // Title falls back to "Voice".
+    }
+  }
+
+  async function logout() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      window.location.href = '/login';
+    }
   }
 
   async function refreshMemory() {
@@ -203,7 +250,11 @@
   $effect(() => {
     const el = answerEl;
     const current = latestAnswer;
-    if (!el || !current) return;
+    if (!el) {
+      seenAnswerReplyId = '';
+      return;
+    }
+    if (!current) return;
     if (seenAnswerReplyId !== current.replyId) {
       seenAnswerReplyId = current.replyId;
       el.scrollTop = el.scrollHeight;
@@ -316,40 +367,76 @@
 </script>
 
 <svelte:head>
-  <title>Voice · Blueprint</title>
+  <title>{agentName ? `${agentName} · Voice` : 'Voice'}</title>
 </svelte:head>
 
-<div class="relative flex h-dvh flex-col overflow-hidden bg-background">
-  <div
-    class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,_hsl(var(--muted))_0%,_transparent_65%)] opacity-60"
-    aria-hidden="true"
-  ></div>
-
-  <header class="relative z-10 flex items-center justify-between p-4 sm:p-6">
-    <a
-      href="/"
-      class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+<div class="claude-theme relative flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+  <header class="flex h-12 shrink-0 items-center gap-1 px-2 sm:px-3">
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      onclick={() => void goto('/')}
       aria-label="Back to home"
+      title="Home"
     >
-      <ArrowLeft class="h-4 w-4" aria-hidden="true" /> Home
-    </a>
-    <div class="flex items-center gap-2">
-      <ThemeToggle />
-      <Button variant="outline" onclick={() => void goto('/chat')}>
-        <MessageSquare class="h-4 w-4" aria-hidden="true" />
-        <span>Chat</span>
-      </Button>
+      <ArrowLeft class="h-4 w-4" />
+    </Button>
+    <div class="flex min-w-0 flex-1 items-center gap-2 pl-1">
+      <span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+      <h1 class="truncate text-sm font-medium">Voice</h1>
     </div>
+
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+        ariaLabel="Menu"
+      >
+        <Menu class="h-4 w-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={8}
+        class="claude-theme max-h-[80vh] w-64 overflow-y-auto p-1.5"
+      >
+        <DropdownMenuItem onSelect={() => void goto('/chat')}>
+          <MessageSquare class="h-4 w-4" /> <span class="flex-1">Chat</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={openMemory}>
+          <Brain class="h-4 w-4" /> <span class="flex-1">Memory</span>
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+        <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          Theme
+        </div>
+        {#each themeOptions as option (option.value)}
+          <DropdownMenuItem onSelect={() => theme.setPreference(option.value)}>
+            <option.icon class="h-4 w-4" />
+            <span class="flex-1">{option.label}</span>
+            {#if theme.preference === option.value}
+              <Check class="h-3.5 w-3.5 text-muted-foreground" />
+            {/if}
+          </DropdownMenuItem>
+        {/each}
+
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void logout()}>
+          <LogOut class="h-4 w-4" /> Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   </header>
 
-  <main class="relative z-10 flex min-h-0 flex-1 flex-col items-center px-5 pb-6 sm:px-8">
-    <!-- Controls stay pinned at the top; only the answer below scrolls. -->
-    <div class="flex w-full max-w-xl shrink-0 flex-col items-center text-center">
+  <main class={cn(
+    'relative flex min-h-0 flex-1 flex-col items-center px-4 pt-2 sm:px-6',
+    latestAnswer ? 'pb-[calc(25dvh+1.5rem)]' : 'pb-4 sm:pb-6'
+  )}>
+    <div class="flex min-h-0 w-full max-w-xl flex-1 flex-col items-center justify-center text-center">
       <VoiceWaveform mode={waveMode} {energy} />
 
-      <h1 class="mt-1 text-lg font-semibold tracking-tight sm:text-xl" aria-live="polite">{caption}</h1>
+      <h1 class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl" aria-live="polite">{caption}</h1>
       {#if session.greetingText}
-        <p class="mt-1 max-w-sm text-xs italic leading-relaxed text-muted-foreground" aria-live="polite">
+        <p class="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground" aria-live="polite">
           {session.greetingText}
         </p>
       {/if}
@@ -360,12 +447,12 @@
       {#if session.continuationAvailable || agentSpeaking}
         <div class="mt-3 flex items-center justify-center gap-2">
           {#if agentSpeaking && !session.paused}
-            <Button variant="outline" size="sm" onclick={() => session.pausePlayback()}>
+            <Button variant="outline" size="sm" class="rounded-full" onclick={() => session.pausePlayback()}>
               Pause
             </Button>
           {/if}
           {#if session.continuationAvailable}
-            <Button variant="outline" size="sm" onclick={() => session.continuePlayback()}>
+            <Button variant="outline" size="sm" class="rounded-full" onclick={() => session.continuePlayback()}>
               Continue
             </Button>
           {/if}
@@ -376,9 +463,9 @@
         type="button"
         data-talk-button
         class={cn(
-          'mt-4 inline-flex min-h-14 min-w-48 touch-none select-none items-center justify-center gap-2 rounded-full px-8 py-2.5 text-sm font-medium shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+          'mt-5 inline-flex min-h-14 min-w-52 touch-none select-none items-center justify-center gap-2 rounded-full px-8 py-2.5 text-sm font-medium shadow-[0_2px_16px_-4px_rgba(0,0,0,0.16)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
           holding
-            ? 'scale-[0.98] bg-emerald-500 text-white shadow-emerald-500/25'
+            ? 'scale-[0.98] bg-foreground text-background'
             : 'bg-primary text-primary-foreground hover:bg-primary/90'
         )}
         disabled={!canPress}
@@ -404,17 +491,50 @@
         <span class="flex flex-col items-center leading-tight">
           <span>{holding ? 'Release to send' : 'Hold to talk'}</span>
           {#if !holding}
-            <span class="mt-0.5 text-[11px] font-normal text-primary-foreground/65">or hold down Space</span>
+            <span class="mt-0.5 text-[11px] font-normal opacity-65">or hold down Space</span>
           {/if}
         </span>
       </button>
+
+      {#if latestAnswer}
+        <Collapsible.Root bind:open={transcriptOpen} class="relative mt-2 w-full">
+          <Collapsible.Trigger>
+            {#snippet child({ props })}
+              <Button {...props} variant="link" size="sm">
+                {transcriptOpen ? 'Hide transcript' : 'Show transcript'}
+                <ChevronDown data-icon="inline-end" class={cn('transition-transform', transcriptOpen && 'rotate-180')} />
+              </Button>
+            {/snippet}
+          </Collapsible.Trigger>
+          <Collapsible.Content class="absolute left-0 top-full w-full pt-2">
+            <section
+              bind:this={answerEl}
+              class="scroll-thin claude-prose h-[25dvh] w-full overflow-auto rounded-2xl border border-border/70 bg-popover px-4 py-3.5 text-left text-[15px] shadow-[0_2px_16px_-4px_rgba(0,0,0,0.08)]"
+              aria-label="Written answer"
+            >
+              {#each latestAnswer.view.sections as section (section.section)}
+                <div class={cn(section.section === 'detail' && 'mt-3 border-t border-border/60 pt-3')}>
+                  {#if section.section === 'gist'}
+                    <div class="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                      <AudioLines class="h-3 w-3" /> Spoken
+                    </div>
+                  {/if}
+                  <div class={section.section === 'gist' ? 'font-medium text-foreground' : 'text-muted-foreground'}>
+                    <VoiceTranscript pieces={section.pieces} onTap={(id) => tapPiece(latestAnswer.replyId, id)} />
+                  </div>
+                </div>
+              {/each}
+            </section>
+          </Collapsible.Content>
+        </Collapsible.Root>
+      {/if}
 
       {#if showStarters}
         <div class="mt-5 flex flex-wrap justify-center gap-2">
           {#each STARTERS as starter (starter)}
             <button
               type="button"
-              class="rounded-full border bg-background/70 px-3.5 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              class="rounded-full border border-border/70 bg-popover/60 px-3.5 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onclick={() => askStarter(starter)}
             >
               {starter}
@@ -425,7 +545,7 @@
 
       {#if alertText}
         <p
-          class="mt-4 max-w-sm rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs leading-relaxed text-destructive"
+          class="mt-4 max-w-sm rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2 text-xs leading-relaxed text-destructive"
           role="alert"
         >
           {alertText}
@@ -440,7 +560,7 @@
         <Button
           variant="outline"
           size="sm"
-          class="mt-4"
+          class="mt-4 rounded-full"
           onclick={() => void retry()}
           disabled={booting && !bootError}
         >
@@ -452,74 +572,15 @@
           Try again
         </Button>
       {/if}
-
-      <Button
-        variant="outline"
-        size="lg"
-        class="mt-4 rounded-full border bg-background/80 px-5 shadow-sm backdrop-blur transition hover:bg-accent"
-        onclick={openMemory}
-      >
-        <Brain class="h-4 w-4" aria-hidden="true" />
-        <span>What I've learnt about you</span>
-      </Button>
     </div>
 
-    {#if latestAnswer}
-      <section
-        bind:this={answerEl}
-        class="scroll-thin mt-5 min-h-0 w-full max-w-xl flex-1 overflow-auto rounded-xl border bg-background/70 px-4 py-3 text-left text-sm shadow-sm backdrop-blur"
-        aria-label="Written answer"
-      >
-        {#each latestAnswer.view.sections as section (section.section)}
-          {@const tappable = section.pieces.some((piece) => piece.sentenceId !== null)}
-          {#if tappable}
-            <div
-              class={cn(
-                'whitespace-pre-wrap leading-relaxed',
-                section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
-              )}
-            >
-              {#each section.pieces as piece, index (index)}
-                {#if piece.sentenceId !== null}
-                  <span
-                    role="button"
-                    tabindex="0"
-                    data-sentence-id={piece.sentenceId}
-                    class={cn(
-                      'cursor-pointer rounded hover:bg-muted/60',
-                      piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
-                    )}
-                    onclick={() => tapPiece(latestAnswer.replyId, piece.sentenceId)}
-                    onkeydown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        tapPiece(latestAnswer.replyId, piece.sentenceId);
-                      }
-                    }}>{@html renderMarkdownInline(piece.text)}</span
-                  >
-                {:else}
-                  <span>{@html renderMarkdownInline(piece.text)}</span>
-                {/if}
-              {/each}
-            </div>
-          {:else}
-            <div
-              class={cn(
-                section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
-              )}
-            >
-              <Markdown content={section.pieces.map((piece) => piece.text).join('')} />
-            </div>
-          {/if}
-        {/each}
-      </section>
-    {/if}
   </main>
 
   <Dialog
     bind:open={memoryOpen}
     title="What I've learnt about you"
     description="Durable facts the agent saves automatically and uses in every conversation."
+    class="claude-theme"
   >
     <div class="min-h-32">
       {#if memoryLoading && memory.length === 0}

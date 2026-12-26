@@ -7,6 +7,7 @@ import type {
   EntryId
 } from '@earendil-works/pi-durable';
 import type { AgentRuntime } from './agent/harness';
+import { resolveActiveModel } from './agent/providers.ts';
 
 type ChatMessage = { role?: string; content?: unknown; timestamp?: number };
 
@@ -22,7 +23,7 @@ export async function createAgentConversation(runtime: AgentRuntime): Promise<Co
     {
       ownership: { kind: 'ownerless' },
       agent: {
-        model: { provider: runtime.modelProvider, modelId: runtime.modelId },
+        model: resolveActiveModel(runtime),
         cwd: runtime.workspaceDir
       }
     },

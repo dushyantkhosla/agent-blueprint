@@ -2,12 +2,16 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import {
+    ArrowDown,
+    ArrowUp,
     AudioLines,
     Bot,
     Brain,
     Check,
-    ChevronDown,
+    ChevronRight,
+    Copy,
     Download,
+    Ellipsis,
     Eye,
     EyeOff,
     FileText,
@@ -17,13 +21,15 @@
     Menu,
     Monitor,
     Moon,
+    PanelLeft,
+    PanelLeftClose,
+    PanelLeftOpen,
     Plus,
     RefreshCw,
-    Send,
     Sparkles,
     Square,
     Sun,
-    User
+    Wrench
   } from '@lucide/svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -41,7 +47,7 @@
   import { Sheet } from '$lib/components/ui/sheet';
   import { Textarea } from '$lib/components/ui/textarea';
   import { cn, formatBytes, formatTime } from '$lib/utils';
-  import { blocks, messageText, userMessageText } from '$lib/chat-messages';
+  import { blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
   import { splitVoiceReply } from '$lib/voice-reply';
   import {
     VOICE_CONTINUATION_KIND,
@@ -81,11 +87,16 @@
     content?: unknown;
   };
 
+  type ProviderOption = { id: string; name: string };
+
   let conversations = $state<ConversationSummary[]>([]);
   let selectedId = $state<number | null>(null);
   let view = $state<ConversationView | null>(null);
   let memory = $state<MemoryItem[]>([]);
-  let health = $state<{ agent: string; model: string } | null>(null);
+  let health = $state<{ agent: string; provider?: string; model: string } | null>(null);
+  let providerOptions = $state<ProviderOption[]>([]);
+  let activeProvider = $state('');
+  let changingProvider = $state(false);
   let artifacts = $state<ArtifactInfo[]>([]);
   let loading = $state(true);
   let sending = $state(false);
@@ -93,19 +104,34 @@
   let streamError = $state('');
   let draft = $state('');
   let queueMode = $state<'followUp' | 'steer'>('followUp');
-  let sidebarOpen = $state(false);
+  let mobileSidebarOpen = $state(false);
+  let sidebarCollapsed = $state(false);
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
   // Tool calls, results, and reasoning are noise for most turns: hidden by
-  // default, toggleable (and persisted) from the header dropdown.
+  // default, toggleable (and persisted) from the hamburger menu.
   const SHOW_TOOL_DETAILS_KEY = 'agent.chat.showToolDetails';
+  const SIDEBAR_COLLAPSED_KEY = 'agent.chat.sidebarCollapsed';
   let showToolDetails = $state(false);
+  let copiedKey = $state<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let atBottom = $state(true);
+  let composerBox = $state<HTMLDivElement>();
 
   function toggleToolDetails() {
     showToolDetails = !showToolDetails;
     try {
       localStorage.setItem(SHOW_TOOL_DETAILS_KEY, showToolDetails ? '1' : '0');
+    } catch {
+      // Storage unavailable; choice still applies for this session.
+    }
+  }
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0');
     } catch {
       // Storage unavailable; choice still applies for this session.
     }
@@ -122,6 +148,11 @@
   let wasBusy = false;
 
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
+  const activeProviderLabel = $derived(
+    providerOptions.find((option) => option.id === activeProvider)?.name ??
+      health?.provider ??
+      activeProvider
+  );
   const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
@@ -136,15 +167,28 @@
       : []
   );
   const visibleEntries = $derived(entries.filter((entry) => entry.kind !== 'pi.system'));
+  const showJumpToLatest = $derived(
+    !atBottom && (Boolean(liveMessage) || busy || visibleEntries.length > 0)
+  );
 
   $effect(() => {
-    // Track streaming updates and keep the message pane pinned to the bottom.
+    // Follow streaming updates only while the reader is at the live edge.
     view?.entries.length;
     liveMessage;
     liveTools.length;
+    busy;
     tick().then(() => {
-      if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+      if (atBottom && messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     });
+  });
+
+  $effect(() => {
+    // Grow the composer with its content, like a chat prompt box.
+    draft;
+    const el = composerBox?.querySelector('textarea');
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
   });
 
   $effect(() => {
@@ -161,21 +205,31 @@
   onMount(() => {
     try {
       showToolDetails = localStorage.getItem(SHOW_TOOL_DETAILS_KEY) === '1';
+      sidebarCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
     } catch {
       showToolDetails = false;
+      sidebarCollapsed = false;
     }
     void bootstrap();
-    return () => closeStream();
+    return () => {
+      closeStream();
+      clearTimeout(copyTimer);
+    };
   });
 
   async function bootstrap() {
-    await Promise.all([loadHealth(), refreshConversations(), refreshMemory()]);
+    await Promise.all([loadHealth(), loadProviders(), refreshConversations(), refreshMemory()]);
     loading = false;
     if (conversations.length === 0) {
       await newConversation();
       return;
     }
-    const saved = Number(localStorage.getItem('agent.selectedConversation'));
+    let saved = Number.NaN;
+    try {
+      saved = Number(localStorage.getItem('agent.selectedConversation'));
+    } catch {
+      saved = Number.NaN;
+    }
     const target = conversations.find((c) => c.id === saved) ?? conversations[0];
     selectConversation(target.id);
   }
@@ -193,9 +247,38 @@
 
   async function loadHealth() {
     try {
-      health = await api<{ agent: string; model: string }>('/api/health');
+      health = await api<{ agent: string; provider?: string; model: string }>('/api/health');
     } catch {
       // Header falls back to defaults.
+    }
+  }
+
+  async function loadProviders() {
+    try {
+      const data = await api<{ activeProvider: string; providers: ProviderOption[] }>('/api/providers');
+      providerOptions = data.providers;
+      activeProvider = data.activeProvider;
+    } catch {
+      // Provider selector is non-fatal for the rest of the page.
+    }
+  }
+
+  async function selectProvider(providerId: string) {
+    if (!providerId || providerId === activeProvider || changingProvider) return;
+    errorMessage = '';
+    changingProvider = true;
+    try {
+      const data = await api<{ activeProvider: string; providers: ProviderOption[] }>('/api/provider', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: providerId, conversationId: selectedId ?? undefined })
+      });
+      activeProvider = data.activeProvider;
+      providerOptions = data.providers;
+    } catch (error) {
+      errorMessage = errorText(error);
+    } finally {
+      changingProvider = false;
     }
   }
 
@@ -267,9 +350,14 @@
     selectedId = id;
     view = null;
     streamError = '';
-    localStorage.setItem('agent.selectedConversation', String(id));
+    atBottom = true;
+    try {
+      localStorage.setItem('agent.selectedConversation', String(id));
+    } catch {
+      // Storage unavailable; selection still applies for this session.
+    }
     connectStream(id);
-    sidebarOpen = false;
+    mobileSidebarOpen = false;
     void refreshMemory();
   }
 
@@ -316,6 +404,11 @@
         })
       });
       draft = '';
+      atBottom = true;
+      tick().then(() => {
+        scrollToBottom();
+        composerBox?.querySelector('textarea')?.focus();
+      });
       setTimeout(() => void refreshConversations(), 800);
     } catch (error) {
       errorMessage = errorText(error);
@@ -368,6 +461,11 @@
     void refreshArtifacts();
   }
 
+  function openMemory() {
+    void refreshMemory();
+    memoryOpen = true;
+  }
+
   function artifactUrl(path: string, inline = false): string {
     const encoded = path.split('/').map(encodeURIComponent).join('/');
     return `/api/artifacts/${encoded}${inline ? '?inline=1' : ''}`;
@@ -383,6 +481,32 @@
 
   function useSuggestion(text: string) {
     draft = text;
+    composerBox?.querySelector('textarea')?.focus();
+  }
+
+  async function copyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedKey = key;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copiedKey = null), 2000);
+    } catch {
+      // Clipboard unavailable; ignore.
+    }
+  }
+
+  /* ----------------------------- scroll helpers ----------------------------- */
+
+  function handleTranscriptScroll(event: Event) {
+    const el = event.currentTarget as HTMLDivElement;
+    atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
+
+  function scrollToBottom(smooth = false) {
+    atBottom = true;
+    const el = messagesEl;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   }
 
   /* ----------------------------- message helpers ---------------------------- */
@@ -426,92 +550,50 @@
 </script>
 
 <svelte:head>
-  <title>{health?.agent ?? 'Agent'} · Blueprint</title>
+  <title>{health?.agent ?? 'Agent'} · Chat</title>
 </svelte:head>
 
-{#snippet sidebar()}
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center gap-2 p-3">
-      <Button variant="outline" class="flex-1 justify-start" onclick={() => void newConversation()}>
-        <Plus class="h-4 w-4" /> New conversation
-      </Button>
-    </div>
-    <Separator />
-    <ScrollArea class="min-h-0 flex-1 p-2">
-      {#if conversations.length === 0}
-        <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
-      {/if}
-      <div class="space-y-1">
-        {#each conversations as conversation (conversation.id)}
-          <div
-            class={cn(
-              'group flex items-start gap-1 rounded-lg px-2 py-2 transition-colors hover:bg-accent',
-              conversation.id === selectedId && 'bg-accent'
-            )}
+{#snippet conversationList()}
+  <ScrollArea class="scroll-thin min-h-0 flex-1 px-2 pb-2">
+    {#if conversations.length === 0}
+      <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
+    {/if}
+    <div class="flex flex-col gap-0.5">
+      {#each conversations as conversation (conversation.id)}
+        <div
+          class={cn(
+            'group relative flex items-center rounded-lg transition-colors hover:bg-accent',
+            conversation.id === selectedId && 'bg-accent'
+          )}
+        >
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm"
+            onclick={() => selectConversation(conversation.id)}
+            title={formatTime(conversation.updatedAt) || undefined}
           >
-            <button
-              type="button"
-              class="min-w-0 flex-1 text-left"
-              onclick={() => selectConversation(conversation.id)}
+            {#if conversation.parentId}
+              <GitFork class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Forked conversation" />
+            {/if}
+            <span class="truncate">{conversation.title}</span>
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              class="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+              ariaLabel="Conversation actions"
             >
-              <div class="line-clamp-2 text-sm font-medium leading-snug">{conversation.title}</div>
-              <div class="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                {#if conversation.parentId}
-                  <GitFork class="h-3 w-3" /> Fork ·
-                {/if}
-                <span>{formatTime(conversation.updatedAt) || 'New'}</span>
-              </div>
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                class="rounded-md p-1 text-muted-foreground opacity-0 transition hover:bg-background hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                ariaLabel="Conversation actions"
-              >
-                <ChevronDown class="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void forkConversation(conversation.id)}>
-                  <GitFork class="h-4 w-4" /> Fork from latest
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        {/each}
-      </div>
-    </ScrollArea>
-    <Separator />
-    <div class="space-y-2 p-3">
-      <button
-        type="button"
-        class="flex w-full items-center justify-between rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition hover:bg-accent"
-        onclick={() => {
-          void refreshMemory();
-          memoryOpen = true;
-        }}
-      >
-        <span class="flex items-center gap-2 font-medium"><Brain class="h-3.5 w-3.5" /> Hot memory</span>
-        <Badge variant="secondary">{memory.length}</Badge>
-      </button>
-      {#if compactions.length > 0}
-        <div class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs text-muted-foreground">
-          <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-          Compacting ({compactions[0].trigger})…
+              <Ellipsis class="h-4 w-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="claude-theme">
+              <DropdownMenuItem onSelect={() => void forkConversation(conversation.id)}>
+                <GitFork class="h-4 w-4" /> Fork from latest
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-      {/if}
-      {#if compactionFailure}
-        <p class="rounded-lg bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive">
-          Compaction failed: {compactionFailure.error}
-        </p>
-      {/if}
-      <button
-        type="button"
-        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        onclick={openArtifacts}
-      >
-        <FileText class="h-3.5 w-3.5" /> Artifacts
-      </button>
+      {/each}
     </div>
-  </div>
+  </ScrollArea>
 {/snippet}
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
@@ -519,55 +601,68 @@
   {@const reply = splitVoiceReply(text)}
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
-  <div class="min-w-0 space-y-2">
+  <div class="min-w-0 space-y-3">
     {#if showToolDetails && thinking}
-      <details class="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-        <summary class="cursor-pointer select-none font-medium">Reasoning</summary>
-        <div class="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed">{thinking}</div>
+      <details>
+        <summary
+          class="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md py-0.5 text-xs text-muted-foreground transition hover:text-foreground [&::-webkit-details-marker]:hidden"
+        >
+          <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
+          <Brain class="h-3.5 w-3.5" /> Reasoning
+        </summary>
+        <div
+          class="mt-2 whitespace-pre-wrap rounded-xl border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground"
+        >
+          {thinking}
+        </div>
       </details>
     {/if}
+
     {#if reply.gist !== null}
-      <div
-        class={cn(
-          'rounded-r-lg border-l-2 border-primary/60 bg-muted/40 px-3 py-2',
-          streaming && 'opacity-95'
-        )}
-      >
-        <div class="prose prose-sm max-w-none font-medium dark:prose-invert">
+      <div class="rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5">
+        <div class="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
+          <AudioLines class="h-3 w-3" /> Spoken
+        </div>
+        <div class={cn('claude-prose font-medium', streaming && 'opacity-95')}>
           <Markdown content={reply.gist} />
         </div>
       </div>
       {#if reply.detail}
-        <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
+        <div class={cn('claude-prose', streaming && 'opacity-95')}>
           <Markdown content={reply.detail} />
         </div>
       {/if}
     {:else if reply.detail}
-      <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
+      <div class={cn('claude-prose', streaming && 'opacity-95')}>
         <Markdown content={reply.detail} />
       </div>
     {/if}
+
     {#if showToolDetails && calls.length > 0}
-      <div class="flex flex-wrap gap-1.5">
+      <div class="flex flex-col gap-1.5">
         {#each calls as call, index (index)}
-          <div class="max-w-full rounded-md border bg-muted/50 px-2 py-1 font-mono text-[11px]">
-            <span class="font-semibold">{call.name}</span>
+          <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <Wrench class="h-3.5 w-3.5 shrink-0" />
+            <span class="shrink-0 font-mono font-medium text-foreground/80">{call.name}</span>
             {#if call.arguments !== undefined}
-              <span class="text-muted-foreground"> {briefArgs(call.arguments)}</span>
+              <span class="truncate font-mono text-[11px]">{briefArgs(call.arguments)}</span>
             {/if}
           </div>
         {/each}
       </div>
     {/if}
-    {#if message.errorMessage}
+
+    {#if showToolDetails && message.errorMessage}
       <p class="text-xs text-destructive">{message.errorMessage}</p>
     {/if}
+
     {#if streaming}
       <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <LoaderCircle class="h-3 w-3 animate-spin" /> Streaming…
       </div>
     {/if}
-    {#if !text && !thinking && calls.length === 0 && !streaming}
+
+    {#if !text && !thinking && calls.length === 0 && !streaming && !message.errorMessage}
       <p class="text-xs italic text-muted-foreground">(empty response)</p>
     {/if}
   </div>
@@ -576,61 +671,79 @@
 {#snippet renderEntry(entry: EntryRecord)}
   {@const message = entry.model?.[0]}
   {#if entry.kind === 'pi.compaction'}
-    <div class="flex items-center justify-center">
-      <Badge variant="outline" class="bg-background">
-        <Sparkles class="mr-1 h-3 w-3" /> Context compacted · raw history kept searchable
-      </Badge>
+    <div class="flex items-center gap-3 py-1 text-[11px] text-muted-foreground">
+      <Separator class="flex-1" />
+      <span class="flex items-center gap-1.5">
+        <Sparkles class="h-3.5 w-3.5" /> Context compacted · raw history kept searchable
+      </span>
+      <Separator class="flex-1" />
     </div>
-  {:else if entry.kind === 'pi.reset' || entry.kind === 'pi.system'}
-    {#if entry.kind === 'pi.reset'}
-      <div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted-foreground">
-        <Separator class="flex-1" /> New context <Separator class="flex-1" />
-      </div>
-    {/if}
+  {:else if entry.kind === 'pi.reset'}
+    <div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted-foreground">
+      <Separator class="flex-1" /> New context <Separator class="flex-1" />
+    </div>
   {:else if entry.kind === VOICE_CONTINUATION_KIND}
-    <div class="flex justify-end gap-2.5">
-      <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
+    <div class="flex justify-end">
+      <div
+        class="flex max-w-[85%] items-start gap-2 rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed"
+      >
+        <AudioLines class="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
         <div class="whitespace-pre-wrap break-words">{voiceContinuationEntryText(entry)}</div>
-      </div>
-      <div class="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground sm:flex">
-        <User class="h-3.5 w-3.5" />
       </div>
     </div>
   {:else if message?.role === 'user'}
-    <div class="flex justify-end gap-2.5">
-      <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
+    <div class="flex justify-end">
+      <div class="max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed">
         <div class="whitespace-pre-wrap break-words">{userMessageText(message)}</div>
-      </div>
-      <div class="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground sm:flex">
-        <User class="h-3.5 w-3.5" />
       </div>
     </div>
   {:else if message?.role === 'assistant'}
-    {#if showToolDetails || messageText(message) || message.errorMessage || (!messageThinking(message) && toolCalls(message).length === 0)}
-      <div class="flex gap-2.5">
-        <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-          <Bot class="h-3.5 w-3.5" />
-        </div>
-        <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-          {@render assistantMessage(message, false)}
-        </div>
+    {#if showToolDetails || messageText(message) || (!messageThinking(message) && toolCalls(message).length === 0 && !message.errorMessage && message.stopReason !== 'error')}
+      <div class="group min-w-0">
+        {@render assistantMessage(message, false)}
+        {#if messageText(message)}
+          {@const reply = splitVoiceReply(messageText(message))}
+          {@const copyContent =
+            reply.gist && reply.detail
+              ? `${reply.gist}\n\n${reply.detail}`
+              : (reply.gist ?? reply.detail)}
+          <div
+            class="mt-1.5 flex items-center gap-1 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+          >
+            <button
+              type="button"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
+              aria-label="Copy response"
+              title="Copy response"
+              onclick={() => void copyText(`entry-${entry.id}`, copyContent)}
+            >
+              {#if copiedKey === `entry-${entry.id}`}
+                <Check class="h-3.5 w-3.5" />
+              {:else}
+                <Copy class="h-3.5 w-3.5" />
+              {/if}
+            </button>
+          </div>
+        {/if}
       </div>
     {/if}
   {:else if message?.role === 'toolResult'}
-    {#if showToolDetails || message.isError}
-    <div class="ml-9 max-w-[88%]">
-      <details class={cn('rounded-lg border bg-muted/30 px-3 py-2 text-xs', message.isError && 'border-destructive/40 bg-destructive/5')}>
-        <summary class="flex cursor-pointer select-none items-center gap-2 font-mono text-[11px] text-muted-foreground">
-          <span class="font-semibold text-foreground">{message.toolName ?? 'tool'}</span>
+    {#if showToolDetails}
+      <details class="rounded-xl border bg-muted/30">
+        <summary
+          class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 font-mono text-[11px] text-muted-foreground [&::-webkit-details-marker]:hidden"
+        >
+          <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
+          <span class="font-semibold text-foreground/80">{message.toolName ?? 'tool'}</span>
           {#if message.isError}
             <Badge variant="destructive">error</Badge>
           {:else}
             <Badge variant="secondary">result</Badge>
           {/if}
         </summary>
-        <pre class="scroll-thin mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]">{toolResultText(message)}</pre>
+        <pre
+          class="scroll-thin mx-3 mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background/60 p-2.5 font-mono text-[11px]">{toolResultText(message)}</pre>
       </details>
-    </div>
     {/if}
   {:else}
     <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
@@ -639,16 +752,34 @@
   {/if}
 {/snippet}
 
-<!-- Mobile navigation sheet -->
-<Sheet bind:open={sidebarOpen} side="left" title="Conversations" class="max-w-[18rem]">
-  {@render sidebar()}
+<!-- Mobile conversations sheet -->
+<Sheet
+  bind:open={mobileSidebarOpen}
+  side="left"
+  title="Conversations"
+  class="claude-theme max-w-[18rem]"
+>
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="px-2 pt-2">
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent"
+        onclick={() => void newConversation()}
+      >
+        <Plus class="h-4 w-4" /> New conversation
+      </button>
+    </div>
+    {@render conversationList()}
+  </div>
 </Sheet>
 
 <!-- Artifacts drawer -->
-<Sheet bind:open={artifactsOpen} side="right" title="Artifacts" class="max-w-lg">
+<Sheet bind:open={artifactsOpen} side="right" title="Artifacts" class="claude-theme max-w-lg">
   <div class="flex h-full min-h-0 flex-col">
     <div class="flex items-center justify-between border-b px-4 py-2">
-      <p class="text-xs text-muted-foreground">Files written to <code class="rounded bg-muted px-1">/workspace/artifacts</code></p>
+      <p class="text-xs text-muted-foreground">
+        Files written to <code class="rounded bg-muted px-1">/workspace/artifacts</code>
+      </p>
       <Button variant="ghost" size="sm" onclick={() => void refreshArtifacts()} disabled={artifactsLoading}>
         <RefreshCw class={cn('h-3.5 w-3.5', artifactsLoading && 'animate-spin')} /> Refresh
       </Button>
@@ -666,8 +797,8 @@
       {:else}
         <ul class="space-y-2">
           {#each artifacts as artifact (artifact.path)}
-            <li class="flex items-center gap-3 rounded-lg border bg-card p-3">
-              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted">
+            <li class="flex items-center gap-3 rounded-xl border bg-card p-3">
+              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
                 <FileText class="h-4 w-4 text-muted-foreground" />
               </div>
               <div class="min-w-0 flex-1">
@@ -704,11 +835,18 @@
 </Sheet>
 
 <!-- Memory & context dialog -->
-<Dialog bind:open={memoryOpen} title="Memory & context" description="Durable profile facts the agent saves automatically, injected into every turn, plus compaction status.">
+<Dialog
+  bind:open={memoryOpen}
+  title="Memory & context"
+  description="Durable profile facts the agent saves automatically, injected into every turn, plus compaction status."
+  class="claude-theme"
+>
   <div class="space-y-4">
     <div>
       <div class="mb-2 flex items-center justify-between">
-        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Hot current state</h3>
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Hot current state
+        </h3>
         <Badge variant="secondary">{memory.length}/50</Badge>
       </div>
       {#if memory.length === 0}
@@ -754,77 +892,132 @@
   </div>
 </Dialog>
 
-<div class="flex h-dvh overflow-hidden bg-background">
-  <aside class="hidden w-72 shrink-0 border-r bg-muted/20 md:flex">
-    {@render sidebar()}
+<div class="claude-theme flex h-dvh overflow-hidden bg-background text-foreground">
+  <!-- Desktop collapsible sidebar -->
+  <aside
+    class={cn(
+      'hidden shrink-0 flex-col border-r border-border/70 bg-[hsl(var(--sidebar))] transition-[width] duration-200 md:flex',
+      sidebarCollapsed ? 'w-14' : 'w-64'
+    )}
+  >
+    {#if sidebarCollapsed}
+      <div class="flex flex-col items-center gap-1 p-2">
+        <Button
+          variant="ghost"
+          size="icon"
+          onclick={() => void newConversation()}
+          aria-label="New conversation"
+          title="New conversation"
+        >
+          <Plus class="h-4 w-4" />
+        </Button>
+      </div>
+    {:else}
+      <div class="flex h-12 items-center gap-2 px-4">
+        <span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+        <span class="truncate text-sm font-semibold tracking-tight">{health?.agent ?? 'Assistant'}</span>
+      </div>
+      <div class="px-2 pb-1">
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent"
+          onclick={() => void newConversation()}
+        >
+          <Plus class="h-4 w-4" /> New conversation
+        </button>
+      </div>
+      {@render conversationList()}
+    {/if}
   </aside>
 
   <div class="flex min-w-0 flex-1 flex-col">
-    <header class="flex h-14 shrink-0 items-center gap-2 border-b px-3">
-      <Button variant="ghost" size="icon" class="md:hidden" onclick={() => (sidebarOpen = true)} aria-label="Open conversations">
-        <Menu class="h-4 w-4" />
-      </Button>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2">
-          <span class="truncate text-sm font-semibold">{health?.agent ?? 'Assistant'}</span>
-          {#if busy}
-            <Badge variant="secondary" class="gap-1">
-              <LoaderCircle class="h-3 w-3 animate-spin" /> Working
-            </Badge>
-          {/if}
-          {#if compactions.length > 0}
-            <Badge variant="outline" class="hidden gap-1 sm:inline-flex">
-              <Sparkles class="h-3 w-3" /> Compacting
-            </Badge>
-          {/if}
-        </div>
-        <div class="truncate text-[11px] text-muted-foreground">
-          {selectedSummary?.title ?? 'New conversation'}
-          {#if health?.model}<span class="hidden sm:inline"> · {health.model}</span>{/if}
-        </div>
-      </div>
-
-      <Button variant="outline" size="sm" class="shrink-0" onclick={() => void goto('/voice')}>
-        <AudioLines class="h-3.5 w-3.5" aria-hidden="true" /> Voice
-      </Button>
-      <Button variant="outline" size="sm" class="hidden sm:inline-flex" onclick={openArtifacts}>
-        <FileText class="h-3.5 w-3.5" /> Artifacts
+    <header class="flex h-12 shrink-0 items-center gap-1 px-2 sm:px-3">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="md:hidden"
+        onclick={() => (mobileSidebarOpen = true)}
+        aria-label="Open conversations"
+      >
+        <PanelLeft class="h-4 w-4" />
       </Button>
       <Button
-        variant="outline"
-        size="sm"
-        class="hidden sm:inline-flex"
-        onclick={() => {
-          void refreshMemory();
-          memoryOpen = true;
-        }}
+        variant="ghost"
+        size="icon-sm"
+        class="hidden md:inline-flex"
+        onclick={toggleSidebar}
+        aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       >
-        <Brain class="h-3.5 w-3.5" /> Memory
-        <Badge variant="secondary" class="ml-0.5">{memory.length}</Badge>
+        {#if sidebarCollapsed}
+          <PanelLeftOpen class="h-4 w-4" />
+        {:else}
+          <PanelLeftClose class="h-4 w-4" />
+        {/if}
       </Button>
+
+      <div class="flex min-w-0 flex-1 items-center gap-2 pl-1">
+        <h1 class="truncate text-sm font-medium">
+          {selectedSummary?.title ?? 'New conversation'}
+        </h1>
+        {#if busy}
+          <span class="hidden items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
+            <LoaderCircle class="h-3 w-3 animate-spin" /> Working
+          </span>
+        {/if}
+        {#if compactions.length > 0}
+          <span class="hidden items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
+            <Sparkles class="h-3 w-3" /> Compacting
+          </span>
+        {/if}
+      </div>
 
       <DropdownMenu>
         <DropdownMenuTrigger
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border bg-background transition hover:bg-accent"
-          ariaLabel="More actions"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          ariaLabel={activeProviderLabel ? `Menu (model: ${activeProviderLabel})` : 'Menu'}
         >
-          <ChevronDown class="h-4 w-4" />
+          <Menu class="h-4 w-4" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" sideOffset={8} class="claude-theme max-h-[80vh] w-64 overflow-y-auto p-1.5">
+          {#if providerOptions.length > 0}
+            <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              Model
+            </div>
+            {#each providerOptions as option (option.id)}
+              <DropdownMenuItem
+                disabled={changingProvider}
+                onSelect={() => void selectProvider(option.id)}
+              >
+                <span class="flex-1 truncate">{option.name}</span>
+                {#if option.id === activeProvider}
+                  <Check class="h-3.5 w-3.5 text-muted-foreground" />
+                {/if}
+              </DropdownMenuItem>
+            {/each}
+            <DropdownMenuSeparator />
+          {/if}
+
+          <DropdownMenuItem onSelect={() => void goto('/voice')}>
+            <AudioLines class="h-4 w-4" /> <span class="flex-1">Voice</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={openArtifacts}>
+            <FileText class="h-4 w-4" /> <span class="flex-1">Artifacts</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={openMemory}>
+            <Brain class="h-4 w-4" /> <span class="flex-1">Memory</span>
+            <Badge variant="secondary">{memory.length}</Badge>
+          </DropdownMenuItem>
+
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => void forkConversation()}>
             <GitFork class="h-4 w-4" /> Fork from latest
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => {
-            void refreshMemory();
-            memoryOpen = true;
-          }}>
-            <Brain class="h-4 w-4" /> Memory & context
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={openArtifacts}>
-            <FileText class="h-4 w-4" /> Artifacts
-          </DropdownMenuItem>
+
           <DropdownMenuSeparator />
-          <div class="px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Theme</div>
+          <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Theme
+          </div>
           {#each themeOptions as option (option.value)}
             <DropdownMenuItem onSelect={() => theme.setPreference(option.value)}>
               <option.icon class="h-4 w-4" />
@@ -834,17 +1027,19 @@
               {/if}
             </DropdownMenuItem>
           {/each}
+
           <DropdownMenuSeparator />
           {@const ToolDetailsIcon = showToolDetails ? EyeOff : Eye}
           <DropdownMenuItem onSelect={toggleToolDetails}>
             <ToolDetailsIcon class="h-4 w-4" />
             <span class="flex-1">
-              {showToolDetails ? 'Hide tool calls & thinking' : 'Show tool calls & thinking'}
+              {showToolDetails ? 'Hide tool details' : 'Show tool details'}
             </span>
             {#if showToolDetails}
               <Check class="h-3.5 w-3.5 text-muted-foreground" />
             {/if}
           </DropdownMenuItem>
+
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => void logout()}>
             <LogOut class="h-4 w-4" /> Sign out
@@ -856,7 +1051,9 @@
     {#if errorMessage}
       <div class="flex items-center justify-between gap-3 border-b bg-destructive/10 px-4 py-2 text-xs text-destructive">
         <span class="min-w-0 break-words">{errorMessage}</span>
-        <button type="button" class="shrink-0 font-medium underline" onclick={() => (errorMessage = '')}>dismiss</button>
+        <button type="button" class="shrink-0 font-medium underline" onclick={() => (errorMessage = '')}>
+          dismiss
+        </button>
       </div>
     {/if}
     {#if streamError}
@@ -864,176 +1061,218 @@
         {streamError}
       </div>
     {/if}
-
-    <div bind:this={messagesEl} class="scroll-thin min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto max-w-3xl space-y-5 px-3 py-6 sm:px-5">
-        {#if loading}
-          <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-            <LoaderCircle class="h-4 w-4 animate-spin" /> Loading workspace…
-          </div>
-        {:else if !view}
-          <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-            <LoaderCircle class="h-4 w-4 animate-spin" /> Connecting to conversation…
-          </div>
-        {:else}
-          {#if view.before}
-            <p class="rounded-md bg-muted/50 px-3 py-2 text-center text-[11px] text-muted-foreground">
-              Earlier transcript entries are outside the UI window. The agent can still retrieve them with
-              <code class="rounded bg-background px-1">search_history</code>.
-            </p>
+    {#if compactionFailure}
+      <div class="mx-auto w-full max-w-3xl px-4 pt-2 sm:px-6">
+        <p class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          {#if showToolDetails}
+            Compaction failed: {compactionFailure.error}
+          {:else}
+            Couldn't compact conversation context.
           {/if}
+        </p>
+      </div>
+    {/if}
 
-          {#if visibleEntries.length === 0 && !liveMessage && !busy}
-            <div class="mx-auto max-w-xl py-10 text-center">
-              <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
-                <Bot class="h-6 w-6" />
-              </div>
-              <h2 class="text-xl font-semibold tracking-tight">What should we do?</h2>
-              <p class="mt-1.5 text-sm text-muted-foreground">
-                A durable agent with tools in <code class="rounded bg-muted px-1">/workspace</code>, persistent memory, and searchable history.
+    <div class="relative min-h-0 flex-1">
+      <div
+        bind:this={messagesEl}
+        onscroll={handleTranscriptScroll}
+        class="scroll-thin h-full overflow-y-auto"
+      >
+        <div class="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
+          {#if loading}
+            <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+              <LoaderCircle class="h-4 w-4 animate-spin" /> Loading workspace…
+            </div>
+          {:else if !view}
+            <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
+              <LoaderCircle class="h-4 w-4 animate-spin" /> Connecting to conversation…
+            </div>
+          {:else}
+            {#if view.before}
+              <p class="rounded-lg bg-muted/40 px-3 py-2 text-center text-[11px] text-muted-foreground">
+                Earlier transcript entries are outside the UI window. The agent can still retrieve them with
+                <code class="rounded bg-background px-1">search_history</code>.
               </p>
-              <div class="mt-6 grid gap-2 text-left sm:grid-cols-2">
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('List your available skills, scripts, and tools, then explain what you can help me with.')}
-                >
-                  <span class="font-medium">Inspect capabilities</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Skills, scripts, and live tools</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('Remember that I prefer concise answers with practical examples.')}
-                >
-                  <span class="font-medium">Set a standing preference</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Uses the hot current-state document</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('Create a reusable script in /workspace/bin that prints a markdown checklist, make it executable, and document it in /workspace/skills/checklist/SKILL.md.')}
-                >
-                  <span class="font-medium">Extend yourself</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Write a script + SKILL.md live</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('Create a summary report in /workspace/artifacts/report.md and list the artifacts.')}
-                >
-                  <span class="font-medium">Produce an artifact</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">File appears in the Artifacts drawer</span>
-                </button>
-              </div>
-            </div>
-          {/if}
+            {/if}
 
-          {#each visibleEntries as entry (entry.id)}
-            {@render renderEntry(entry)}
-          {/each}
-
-          {#if showToolDetails && liveTools.length > 0}
-            <div class="ml-9 max-w-[88%] rounded-xl border bg-muted/30 p-3">
-              <div class="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <Sparkles class="h-3.5 w-3.5" /> Tool activity
-              </div>
-              <div class="space-y-2">
-                {#each liveTools as tool (tool.callId)}
-                  <div class="rounded-lg border bg-background px-2.5 py-2">
-                    <div class="flex items-center gap-2 text-xs">
-                      {#if tool.status === 'done'}
-                        <Check class="h-3.5 w-3.5 text-emerald-600" />
-                      {:else}
-                        <LoaderCircle class="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                      {/if}
-                      <span class="font-mono font-medium">{tool.name}</span>
-                      <Badge variant="outline">{tool.status}</Badge>
-                    </div>
-                    {#if tool.output}
-                      <pre class="scroll-thin mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground">{tool.output}</pre>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          {#if liveMessage}
-            {@const partialText = messageText(liveMessage)}
-            {@const partialThinking = messageThinking(liveMessage)}
-            {@const partialCalls = toolCalls(liveMessage)}
-            {#if partialText || partialThinking || partialCalls.length > 0}
-              <div class="flex gap-2.5">
-                <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                  <Bot class="h-3.5 w-3.5" />
+            {#if visibleEntries.length === 0 && !liveMessage && !busy}
+              <div class="flex flex-col items-center py-14 text-center sm:py-20">
+                <div class="mb-4 flex size-10 items-center justify-center rounded-full border border-primary/25 bg-primary/10">
+                  <Bot class="h-5 w-5 text-primary" />
                 </div>
-                <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-                  {@render assistantMessage(liveMessage, true)}
+                <h2 class="text-2xl font-semibold tracking-tight sm:text-[26px]">What should we do?</h2>
+                <p class="mt-2 max-w-md text-sm text-muted-foreground">
+                  A durable agent with tools in
+                  <code class="rounded bg-muted px-1.5 py-0.5 text-[0.85em]">/workspace</code>, persistent
+                  memory, and searchable history.
+                </p>
+                <div class="mt-7 grid w-full max-w-xl gap-2 text-left sm:grid-cols-2">
+                  <button
+                    type="button"
+                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
+                    onclick={() => useSuggestion('List your available skills, scripts, and tools, then explain what you can help me with.')}
+                  >
+                    <span class="font-medium">Inspect capabilities</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">Skills, scripts, and live tools</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
+                    onclick={() => useSuggestion('Remember that I prefer concise answers with practical examples.')}
+                  >
+                    <span class="font-medium">Set a standing preference</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">Uses the hot current-state document</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
+                    onclick={() => useSuggestion('Create a reusable script in /workspace/bin that prints a markdown checklist, make it executable, and document it in /workspace/skills/checklist/SKILL.md.')}
+                  >
+                    <span class="font-medium">Extend yourself</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">Write a script + SKILL.md live</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
+                    onclick={() => useSuggestion('Create a summary report in /workspace/artifacts/report.md and list the artifacts.')}
+                  >
+                    <span class="font-medium">Produce an artifact</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">File appears in the Artifacts drawer</span>
+                  </button>
                 </div>
               </div>
             {/if}
-          {/if}
 
-          {#if busy && !liveMessage && (liveTools.length === 0 || !showToolDetails)}
-            <div class="flex gap-2.5">
-              <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                <Bot class="h-3.5 w-3.5" />
+            {#each visibleEntries as entry (entry.id)}
+              {@render renderEntry(entry)}
+            {/each}
+
+            {#if showToolDetails && liveTools.length > 0}
+              <div class="space-y-1.5">
+                {#each liveTools as tool (tool.callId)}
+                  {#if tool.output}
+                    <details class="rounded-xl border bg-muted/30">
+                      <summary
+                        class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"
+                      >
+                        <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
+                        {#if tool.status === 'done'}
+                          <Check class="h-3.5 w-3.5 text-emerald-600" />
+                        {:else}
+                          <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+                        {/if}
+                        <span class="font-mono font-medium text-foreground/80">{tool.name}</span>
+                        <span class="text-[11px]">{tool.status}</span>
+                      </summary>
+                      <pre
+                        class="scroll-thin mx-3 mb-3 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background/60 p-2.5 font-mono text-[11px] text-muted-foreground">{tool.output}</pre>
+                    </details>
+                  {:else}
+                    <div class="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+                      {#if tool.status === 'done'}
+                        <Check class="h-3.5 w-3.5 text-emerald-600" />
+                      {:else}
+                        <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+                      {/if}
+                      <span class="font-mono font-medium text-foreground/80">{tool.name}</span>
+                      <span class="text-[11px]">{tool.status}</span>
+                    </div>
+                  {/if}
+                {/each}
               </div>
-              <div class="flex items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm">
+            {/if}
+
+            {#if liveMessage}
+              {@const partialText = messageText(liveMessage)}
+              {@const partialThinking = messageThinking(liveMessage)}
+              {@const partialCalls = toolCalls(liveMessage)}
+              {#if partialText || partialThinking || partialCalls.length > 0}
+                <div class="min-w-0">
+                  {@render assistantMessage(liveMessage, true)}
+                </div>
+              {/if}
+            {/if}
+
+            {#if busy && !liveMessage && (liveTools.length === 0 || !showToolDetails)}
+              <div class="flex items-center gap-2 text-sm text-muted-foreground">
                 <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> Thinking…
               </div>
-            </div>
-          {/if}
+            {/if}
 
-          {#if live.generation?.retry}
-            <p class="ml-9 text-xs text-amber-700 dark:text-amber-400">
-              Model request failed, retrying: {live.generation.retry.error ?? 'temporary error'}
-            </p>
-          {/if}
+            {#if live.generation?.retry}
+              <p class="text-xs text-amber-700 dark:text-amber-400">
+                {#if showToolDetails}
+                  Model request failed, retrying: {live.generation.retry.error ?? 'temporary error'}
+                {:else}
+                  Temporary hiccup — trying again…
+                {/if}
+              </p>
+            {/if}
 
-          {#if runFailure}
-            <div class="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
-              <div class="font-medium text-destructive">Run ended without an answer: {runFailure.reason}</div>
-              {#if runFailure.detail}
-                <div class="mt-1 break-words text-xs text-muted-foreground">{runFailure.detail}</div>
-              {/if}
-            </div>
+            {#if runFailure}
+              <div class="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
+                <div class="font-medium text-destructive">
+                  {#if showToolDetails}
+                    Run ended without an answer: {runFailure.reason}
+                  {:else}
+                    {runFailureUserMessage(runFailure.reason)}
+                  {/if}
+                </div>
+                {#if showToolDetails && runFailure.detail}
+                  <div class="mt-1 break-words text-xs text-muted-foreground">{runFailure.detail}</div>
+                {/if}
+              </div>
+            {/if}
           {/if}
-        {/if}
+        </div>
       </div>
+
+      {#if showJumpToLatest}
+        <button
+          type="button"
+          class="absolute bottom-3 left-1/2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-md transition hover:bg-accent hover:text-foreground"
+          onclick={() => scrollToBottom(true)}
+          aria-label="Jump to latest"
+          title="Jump to latest"
+        >
+          <ArrowDown class="h-4 w-4" />
+        </button>
+      {/if}
     </div>
 
-    <div class="shrink-0 border-t bg-background p-3">
-      <div class="mx-auto max-w-3xl">
+    <div class="shrink-0 bg-background px-3 pb-3 sm:px-6 sm:pb-4">
+      <div class="mx-auto w-full max-w-3xl">
         {#if inboxItems.length > 0}
-          <div class="mb-2 flex flex-wrap items-center gap-1.5">
-            <span class="text-[11px] font-medium text-muted-foreground">Queued:</span>
+          <div class="mb-2 flex flex-wrap items-center gap-1.5 px-1">
+            <span class="text-[11px] font-medium text-muted-foreground">Queued</span>
             {#each inboxItems as item (item.id)}
-              <Badge variant="outline" class="max-w-[16rem] truncate font-normal">
+              <Badge variant="outline" class="max-w-[16rem] truncate bg-background font-normal">
                 {item.mode === 'write' ? 'display update' : `${item.mode}: ${inboxText(item)}`}
               </Badge>
             {/each}
           </div>
         {/if}
 
-        <div class="rounded-xl border bg-background shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
+        <div
+          bind:this={composerBox}
+          class="rounded-[1.5rem] border border-border/80 bg-popover shadow-[0_2px_16px_-4px_rgba(0,0,0,0.08)] transition focus-within:border-ring/50 focus-within:shadow-[0_2px_20px_-4px_rgba(0,0,0,0.12)]"
+        >
           <Textarea
             bind:value={draft}
             onkeydown={onComposerKeydown}
-            placeholder={selectedId ? 'Message your agent… (Enter to send, Shift+Enter for a new line)' : 'Select a conversation…'}
+            placeholder={selectedId ? 'Message your agent…' : 'Select a conversation…'}
             rows={1}
-            class="max-h-48 min-h-[52px] resize-none border-0 bg-transparent px-3.5 py-3 shadow-none focus-visible:ring-0"
+            class="max-h-48 min-h-[52px] resize-none border-0 bg-transparent px-4 py-3.5 text-[15px] leading-relaxed shadow-none focus-visible:ring-0"
             disabled={!selectedId}
           />
-          <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5">
-            <div class="flex items-center gap-1.5">
-              <span class="hidden text-[11px] text-muted-foreground sm:inline">If busy:</span>
-              <div class="flex rounded-lg border bg-muted/40 p-0.5 text-[11px]">
+          <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
+            <div class="flex items-center gap-2">
+              <div class="flex items-center rounded-full border border-border/70 bg-muted/40 p-0.5 text-[11px]">
                 <button
                   type="button"
                   class={cn(
-                    'rounded-md px-2 py-1 font-medium transition',
+                    'rounded-full px-2.5 py-1 font-medium transition',
                     queueMode === 'followUp'
                       ? 'bg-background text-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1046,7 +1285,7 @@
                 <button
                   type="button"
                   class={cn(
-                    'rounded-md px-2 py-1 font-medium transition',
+                    'rounded-full px-2.5 py-1 font-medium transition',
                     queueMode === 'steer'
                       ? 'bg-background text-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground'
@@ -1058,31 +1297,43 @@
                 </button>
               </div>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
               {#if busy}
-                <Button variant="outline" size="sm" onclick={() => void abortRun()}>
-                  <Square class="h-3.5 w-3.5" /> Stop
+                <Button
+                  variant="outline"
+                  size="icon"
+                  class="rounded-full"
+                  onclick={() => void abortRun()}
+                  aria-label="Stop"
+                  title="Stop"
+                >
+                  <Square class="h-3.5 w-3.5" />
                 </Button>
               {/if}
               <Button
-                size="sm"
+                size="icon"
+                class="rounded-full"
                 onclick={() => void sendMessage()}
                 disabled={!selectedId || !draft.trim() || sending}
+                aria-label="Send message"
+                title="Send"
               >
                 {#if sending}
-                  <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+                  <LoaderCircle class="h-4 w-4 animate-spin" />
                 {:else}
-                  <Send class="h-3.5 w-3.5" />
+                  <ArrowUp class="h-4 w-4" />
                 {/if}
-                Send
               </Button>
             </div>
           </div>
         </div>
-        <p class="mt-1.5 text-center text-[10px] text-muted-foreground">
-          Pi Durable · single-process SQLite · tools scoped to /workspace · generated files appear in Artifacts
-        </p>
       </div>
     </div>
   </div>
 </div>
+
+<style>
+  :global(.claude-theme details[open] > summary .chat-chev) {
+    transform: rotate(90deg);
+  }
+</style>

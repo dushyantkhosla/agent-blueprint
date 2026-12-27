@@ -31,12 +31,20 @@ class RunningWorker:
     task: asyncio.Task[None]
 
     async def stop(self) -> None:
-        self.server.should_exit = True
+        runtime = self.app.state.runtime
+        if not self.task.done():
+            try:
+                await asyncio.wait_for(runtime.begin_shutdown(), timeout=8)
+            except (asyncio.TimeoutError, Exception):
+                pass
+            self.server.should_exit = True
         try:
             await asyncio.wait_for(self.task, timeout=5)
         except asyncio.TimeoutError:
             self.server.force_exit = True
             await asyncio.wait_for(self.task, timeout=5)
+        except asyncio.CancelledError:
+            pass
 
 
 async def start_worker(
@@ -44,7 +52,14 @@ async def start_worker(
     *,
     health_check: Callable[[], bool] | None = None,
 ) -> RunningWorker:
-    app = create_app(config, health_check=health_check)
+    holder: dict[str, uvicorn.Server] = {}
+
+    def on_fatal(_code: int) -> None:
+        server = holder.get("server")
+        if server is not None and not server.should_exit:
+            server.should_exit = True
+
+    app = create_app(config, health_check=health_check, on_fatal=on_fatal)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", 0))
@@ -60,6 +75,7 @@ async def start_worker(
         lifespan="on",
     )
     server = uvicorn.Server(uv_config)
+    holder["server"] = server
     task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:
         if task.done():

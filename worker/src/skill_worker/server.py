@@ -3,19 +3,19 @@ from __future__ import annotations
 import asyncio
 import hmac
 import sys
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from skill_worker.config import ConfigError, WorkerConfig, config_from_env
-from skill_worker.execution import stream_command
 from skill_worker.protocol import (
     MAX_BODY_BYTES,
     RequestError,
     validate_exec_payload,
 )
+from skill_worker.runtime import CommandStartError, WorkerRuntime
 
 
 def error_response(status_code: int, code: str, message: str) -> JSONResponse:
@@ -88,50 +88,52 @@ class SlotLease:
 
 
 class CommandStreamingResponse(StreamingResponse):
-    """Streaming NDJSON response that owns a concurrency slot until cleanup."""
+    """Streaming NDJSON response; command/slot cleanup is owned by the runtime."""
 
-    def __init__(
-        self,
-        content: AsyncIterator[bytes],
-        lease: SlotLease,
-        **kwargs,
-    ) -> None:
+    def __init__(self, content, on_close: Callable[[], None] | None = None, **kwargs):
         super().__init__(content, **kwargs)
-        self._lease = lease
+        self._on_close = on_close
 
     async def __call__(self, scope, receive, send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
-            try:
-                close = getattr(self.body_iterator, "aclose", None)
-                if close is not None:
-                    with suppress(Exception):
-                        await close()
-            finally:
-                self._lease.release()
-
-
-class WorkerRuntime:
-    """Mutable worker lifecycle flags shared by future runner/fence wiring."""
-
-    def __init__(self) -> None:
-        self.fenced = False
-        self.shutting_down = False
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                with suppress(Exception):
+                    await close()
+            if self._on_close is not None:
+                with suppress(Exception):
+                    self._on_close()
 
 
 def create_app(
     config: WorkerConfig,
     *,
     health_check: Callable[[], bool] | None = None,
+    on_fatal: Callable[[int], None] | None = None,
 ) -> FastAPI:
     if not isinstance(config, WorkerConfig):
         raise ConfigError("invalid worker configuration")
 
     readiness = health_check or (lambda: True)
-    runtime = WorkerRuntime()
+    runtime = WorkerRuntime(config, on_fatal=on_fatal)
     semaphore = asyncio.Semaphore(config.max_concurrency)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.stop()
+
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
     app.state.config = config
     app.state.runtime = runtime
 
@@ -141,7 +143,12 @@ def create_app(
             healthy = bool(readiness())
         except Exception:
             healthy = False
-        ready = not runtime.fenced and not runtime.shutting_down and healthy
+        ready = (
+            runtime.runner_available
+            and not runtime.fenced
+            and not runtime.shutting_down
+            and healthy
+        )
         if ready:
             return JSONResponse(status_code=200, content={"status": "ok"})
         return JSONResponse(status_code=503, content={"status": "not_ready"})
@@ -174,9 +181,18 @@ def create_app(
             lease.release()
             return error_response(503, "fenced", "worker is fenced")
 
+        try:
+            session = await runtime.start_command(exec_request, lease)
+        except CommandStartError as exc:
+            lease.release()
+            return error_response(503, exc.code, exc.message)
+        except Exception:
+            lease.release()
+            raise
+
         return CommandStreamingResponse(
-            stream_command(exec_request, config),
-            lease,
+            runtime.stream_command(session),
+            on_close=lambda: runtime.cancel_command(session, "cancelled"),
             media_type="application/x-ndjson",
         )
 
@@ -192,14 +208,38 @@ def main() -> None:
 
     import uvicorn
 
-    app = create_app(config)
-    uvicorn.run(
-        app,
-        host=config.host,
-        port=config.port,
-        access_log=False,
-        log_level="info",
+    holder: dict[str, uvicorn.Server] = {}
+
+    def on_fatal(_code: int) -> None:
+        server = holder.get("server")
+        if server is not None:
+            server.should_exit = True
+
+    app = create_app(config, on_fatal=on_fatal)
+
+    class WorkerServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            runtime = app.state.runtime
+            try:
+                asyncio.get_running_loop().create_task(runtime.begin_shutdown())
+            except RuntimeError:
+                pass
+            super().handle_exit(sig, frame)
+
+    server = WorkerServer(
+        uvicorn.Config(
+            app,
+            host=config.host,
+            port=config.port,
+            access_log=False,
+            log_level="info",
+        )
     )
+    holder["server"] = server
+    server.run()
+    runtime = app.state.runtime
+    if runtime.fatal_exit_code is not None:
+        raise SystemExit(runtime.fatal_exit_code)
 
 
 if __name__ == "__main__":

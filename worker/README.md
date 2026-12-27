@@ -196,6 +196,56 @@ sidecar and runs `worker` with `network_mode: service:worker-firewall`:
   global volume names). See root `.env.example` for all worker/firewall
   settings, resource limits, static control-network addresses, and operational
   notes including volume cleanup and UID/GID mapping.
+- `FIREWALL_LOOPBACK_FORWARD_SOURCE_IP` is unset in production and only set by
+  `compose.dev.yaml`: it adds one explicit input rule allowing new TCP 8787 on
+  the egress interface from the Docker host gateway IP that fronts the
+  loopback-only dev port mapping. All other production firewall rules and
+  verification stay the same.
+
+## Development worker
+
+`pnpm dev` (`scripts/dev.sh`) uses `compose.dev.yaml` with the root compose
+file to start `worker-dev` and `worker-firewall-dev` next to the host Vite dev
+server and `voice-gateway-dev`. Development is intentionally separate from the
+production worker stack:
+
+- Containers: `worker-dev` and `worker-firewall-dev` (production keeps
+  `<prefix>-worker` and `<prefix>-worker-firewall`; dev never removes, starts,
+  recreates, or depends on production worker services).
+- Networks/volumes: dev-only project-scoped `worker-dev-control` (internal) and
+  `worker-dev-egress` networks, plus `worker_dev_workspace`,
+  `worker_dev_home`, and `worker_dev_firewall_lease` volumes.
+- Control port: published only on host loopback
+  (`127.0.0.1:${WORKER_DEV_PORT:-8002}:8787`). The dev firewall still defaults
+  to DROP and only permits new TCP 8787 on its egress interface from
+  `WORKER_DEV_EGRESS_GATEWAY_IP` (the host gateway of the loopback mapping);
+  other egress-network peers, private/host/LAN/metadata destinations, and
+  non-loopback IPv6 remain blocked. The firewall installs and verifies the same
+  ruleset and refreshes the same lease volume; the worker still waits for a
+  fresh lease and fences on loss.
+- Auth/credentials: `WORKER_DEV_AUTH_TOKEN` is required, non-empty, and
+  distinct from both `PWA_AUTH_TOKEN` and `WORKER_AUTH_TOKEN`;
+  `scripts/check-worker-dev-env.sh` (run by `scripts/dev.sh` before Docker is
+  touched) fails closed with a clear message instead of reusing production
+  credentials. `WORKER_DEV_CREDENTIALS` supplies optional dev-only
+  worker-scoped credentials and is passed to `worker-dev` only.
+- Host dev agent: `scripts/dev.sh` hands the host Node process
+  `WORKER_URL=http://127.0.0.1:<WORKER_DEV_PORT>` and
+  `WORKER_AUTH_TOKEN=<dev token>`; production token/credentials and dev
+  credentials are not inherited by the host dev agent.
+- Workspace: dev mounts the host repository's `workspace/skills` (read-only),
+  `workspace/bin` (read-only), and `workspace/artifacts` (read-write, shared
+  with the host dev agent), matching the dev agent's workspace. Artifacts
+  written by `worker-dev` appear immediately on the host and in the PWA.
+- Dev addressing defaults: control `172.31.1.0/24` (host `.1`, firewall `.10`)
+  and egress `172.31.0.0/24` (gateway `.1`), overridable through
+  `WORKER_DEV_CONTROL_*`/`WORKER_DEV_EGRESS_*` in root `.env.example`. Keep
+  them clear of production `WORKER_CONTROL_SUBNET` and local Docker networks.
+
+Dev images are tagged `skill-worker-dev:local` and
+`skill-worker-firewall-dev:local` so local dev builds do not overwrite
+production image tags. Production deployment (`docker-compose.yml` only) never
+starts dev services and does not require any `WORKER_DEV_*` variable.
 
 ## Process topology and isolation
 
@@ -290,8 +340,13 @@ container.
   `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` default `30`). An explicitly empty
   lease path is a configuration error; a missing/stale/corrupt lease never
   opens the listener or accepts commands. `WORKER_FIREWALL_LEASE_PATH` is
-  mounted read-only in production and the sidecar clears it before installing
-  rules.
+  mounted read-only in production (and dev) and the sidecar clears it before
+  installing rules.
+- Firewall dev-only ingress option: `FIREWALL_LOOPBACK_FORWARD_SOURCE_IP`
+  (optional, unset in production) must be a non-loopback IPv4 address; it adds
+  the single rule accepting new TCP control-port connections on the egress
+  interface from that source (the dev Docker host gateway), verified with the
+  rest of the ruleset. Production compose never sets it.
 
 ## Redaction and logging limitations
 
@@ -344,14 +399,27 @@ firewall unit tests cover config validation, rendered rules/order, kernel
 ruleset verification/tamper detection, and root token preflight.
 
 Opt-in container tests verify real UID/capability separation, the built worker
-image, and the production firewall topology with Docker:
+image, the production firewall topology, and the separate development
+worker/firewall stack with Docker:
 
 ```bash
 WORKER_TEST_DOCKER=1 uv run --extra dev pytest \
   tests/test_isolation_docker.py tests/test_workspace_docker.py \
-  tests/test_firewall_docker.py
+  tests/test_firewall_docker.py tests/test_worker_dev_docker.py
 # Add WORKER_TEST_DOCKER_NETWORK=1 to include public IPv4 egress checks.
 ```
+
+`test_worker_dev_docker.py` copies the root compose inputs into an isolated
+project, starts only `worker-dev`/`worker-firewall-dev` from
+`docker-compose.yml` + `compose.dev.yaml`, and checks rendered and runtime
+separation (distinct containers/networks/volumes/mounts/tokens/credentials),
+loopback-only port binding and bearer auth (dev token accepted; missing/prod
+token rejected), shared host artifact visibility, firewall rules/lease
+verification, production compose not requiring dev vars, and rule-loss fencing
+plus recovery of the dev stack. Default tests in
+`tests/test_worker_dev_env_script.py` verify the dev token preflight and
+`scripts/dev.sh` host-agent environment without Docker. On snap-confined Docker,
+set `WORKER_TEST_DOCKER_DIR` to a host path visible to the daemon.
 
 `test_firewall_docker.py` copies the root compose inputs into an isolated
 project (unique compose project, container prefix, and control subnet), starts

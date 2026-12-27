@@ -102,6 +102,7 @@ class FirewallConfig:
     control_port: int = 8787
     control_interface: str | None = None
     egress_interface: str | None = None
+    loopback_forward_source_ip: str | None = None
     dns_resolvers: tuple[str, ...] = DEFAULT_DNS_RESOLVERS
     lease_path: Path = Path(DEFAULT_LEASE_PATH)
     lease_refresh_seconds: float = 2.0
@@ -138,6 +139,15 @@ class FirewallConfig:
                 "egress_interface",
                 _parse_interface_name(
                     self.egress_interface, "FIREWALL_EGRESS_INTERFACE"
+                ),
+            )
+        if self.loopback_forward_source_ip is not None:
+            object.__setattr__(
+                self,
+                "loopback_forward_source_ip",
+                _parse_ipv4(
+                    self.loopback_forward_source_ip,
+                    "FIREWALL_LOOPBACK_FORWARD_SOURCE_IP",
                 ),
             )
         resolvers = tuple(self.dns_resolvers)
@@ -194,6 +204,12 @@ def firewall_config_from_env(
     control_port = _parse_port(source.get("FIREWALL_CONTROL_PORT", "8787"))
     control_interface = source.get("FIREWALL_CONTROL_INTERFACE") or None
     egress_interface = source.get("FIREWALL_EGRESS_INTERFACE") or None
+    raw_loopback_forward = source.get("FIREWALL_LOOPBACK_FORWARD_SOURCE_IP")
+    loopback_forward_source_ip = (
+        raw_loopback_forward.strip()
+        if isinstance(raw_loopback_forward, str) and raw_loopback_forward.strip()
+        else None
+    )
     raw_resolvers = source.get("FIREWALL_DNS_RESOLVERS")
     if raw_resolvers is None:
         resolvers = DEFAULT_DNS_RESOLVERS
@@ -218,6 +234,7 @@ def firewall_config_from_env(
         control_port=control_port,
         control_interface=control_interface,
         egress_interface=egress_interface,
+        loopback_forward_source_ip=loopback_forward_source_ip,
         dns_resolvers=resolvers,
         lease_path=Path(lease_path_raw.strip()),
         lease_refresh_seconds=refresh,
@@ -249,8 +266,16 @@ def _ipv4_rules_by_chain(
             "-m conntrack --ctstate NEW -j ACCEPT"
         ),
         f"-i {egress} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
-        "-j DROP",
     ]
+    if config.loopback_forward_source_ip is not None:
+        input_rules.append(
+            (
+                f"-s {_ipv4_host(config.loopback_forward_source_ip)} -i {egress} "
+                f"-p tcp -m tcp --dport {config.control_port} "
+                "-m conntrack --ctstate NEW -j ACCEPT"
+            )
+        )
+    input_rules.append("-j DROP")
     output_rules = [
         "-o lo -j ACCEPT",
         f"-o {control} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",

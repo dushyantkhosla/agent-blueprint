@@ -111,6 +111,7 @@ def test_firewall_config_defaults_and_validation():
     assert str(config.lease_path) == "/run/worker-firewall/lease.json"
     assert config.lease_refresh_seconds == 2.0
     assert config.lease_max_age_seconds == 10.0
+    assert config.loopback_forward_source_ip is None
 
     configured = firewall_config_from_env(
         {
@@ -123,6 +124,7 @@ def test_firewall_config_defaults_and_validation():
             "FIREWALL_LEASE_PATH": "/tmp/lease.json",
             "FIREWALL_LEASE_REFRESH_SECONDS": "1",
             "FIREWALL_LEASE_MAX_AGE_SECONDS": "4",
+            "FIREWALL_LOOPBACK_FORWARD_SOURCE_IP": "172.31.0.1",
         }
     )
     assert configured.control_interface == "eth0"
@@ -132,6 +134,7 @@ def test_firewall_config_defaults_and_validation():
     assert str(configured.lease_path) == "/tmp/lease.json"
     assert configured.lease_refresh_seconds == 1.0
     assert configured.lease_max_age_seconds == 4.0
+    assert configured.loopback_forward_source_ip == "172.31.0.1"
 
 
 @pytest.mark.parametrize(
@@ -207,6 +210,21 @@ def test_firewall_config_defaults_and_validation():
             "FIREWALL_CONTROL_IP": "172.30.0.10",
             "FIREWALL_AGENT_CONTROL_IP": "172.30.0.2",
             "FIREWALL_CONTROL_INTERFACE": "eth0 bad",
+        },
+        {
+            "FIREWALL_CONTROL_IP": "172.30.0.10",
+            "FIREWALL_AGENT_CONTROL_IP": "172.30.0.2",
+            "FIREWALL_LOOPBACK_FORWARD_SOURCE_IP": "not-an-ip",
+        },
+        {
+            "FIREWALL_CONTROL_IP": "172.30.0.10",
+            "FIREWALL_AGENT_CONTROL_IP": "172.30.0.2",
+            "FIREWALL_LOOPBACK_FORWARD_SOURCE_IP": "127.0.0.1",
+        },
+        {
+            "FIREWALL_CONTROL_IP": "172.30.0.10",
+            "FIREWALL_AGENT_CONTROL_IP": "172.30.0.2",
+            "FIREWALL_LOOPBACK_FORWARD_SOURCE_IP": "0.0.0.0",
         },
     ],
 )
@@ -341,3 +359,47 @@ def test_ipv6_verifier_accepts_only_drop_except_loopback():
         good.replace("-A INPUT -i lo -j ACCEPT", "-A INPUT -i eth0 -j ACCEPT"),
     ]:
         assert not verify_ipv6_ruleset(bad)
+
+
+def test_dev_loopback_forward_rule_is_explicit_and_verified_only_when_configured():
+    prod_config = _base_config()
+    dev_config = _base_config(loopback_forward_source_ip="172.31.0.1")
+    dev_rule = (
+        "-A WORKER-INPUT -s 172.31.0.1/32 -i eth1 -p tcp -m tcp "
+        "--dport 8787 -m conntrack --ctstate NEW -j ACCEPT"
+    )
+
+    prod_rendered = render_ipv4_rules(prod_config, "eth0", "eth1").splitlines()
+    assert not any(dev_rule in line for line in prod_rendered)
+
+    dev_rendered = render_ipv4_rules(dev_config, "eth0", "eth1").splitlines()
+    assert dev_rule in dev_rendered
+    input_lines = [line for line in dev_rendered if line.startswith("-A WORKER-INPUT ")]
+    assert input_lines == [
+        *[
+            line
+            for line in _expected_input_rules()
+            if not line.endswith("-j DROP")
+        ],
+        dev_rule,
+        "-A WORKER-INPUT -j DROP",
+    ]
+
+    default_actual = _canonical_kernel_rules()
+    dev_actual = default_actual.replace(
+        "-A WORKER-INPUT -j DROP\n",
+        dev_rule + "\n-A WORKER-INPUT -j DROP\n",
+        1,
+    )
+    assert dev_actual != default_actual
+    assert verify_ipv4_ruleset(dev_actual, dev_config, "eth0", "eth1")
+    assert not verify_ipv4_ruleset(dev_actual, prod_config, "eth0", "eth1")
+    assert not verify_ipv4_ruleset(
+        default_actual, dev_config, "eth0", "eth1"
+    )
+    for tampered in (
+        dev_actual.replace(dev_rule + "\n", ""),
+        dev_actual.replace("172.31.0.1/32", "172.31.0.2/32"),
+        dev_actual.replace("-i eth1 -p tcp -m tcp --dport 8787", "-i eth0 -p tcp -m tcp --dport 8787"),
+    ):
+        assert not verify_ipv4_ruleset(tampered, dev_config, "eth0", "eth1")

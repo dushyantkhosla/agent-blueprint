@@ -1,8 +1,12 @@
 # Dev override for scripts/dev.sh: host Vite serves the PWA/agent (hot reload),
-# this file runs only the voice-gateway service in a container whose source is
-# bind-mounted with uvicorn --reload, pointed back at the host Vite server.
+# this file runs only the dev services (voice gateway + execution worker and
+# its firewall sidecar) with separate containers, networks, volumes and dev
+# token/credentials. Nothing here is part of the production stack (pnpm deploy
+# uses docker-compose.yml only) and dev scripts never select production worker
+# services.
 #
-#   docker compose -f docker-compose.yml -f compose.dev.yaml up -d voice-gateway
+#   docker compose -f docker-compose.yml -f compose.dev.yaml up -d \
+#     voice-gateway worker-firewall-dev worker-dev
 # (src/static are bind-mounted below; scripts/dev.sh adds --build only when
 # the dependency inputs — Dockerfile/pyproject.toml/uv.lock — have changed)
 #
@@ -20,3 +24,123 @@ services:
       - ./voice-gateway/src:/app/src:ro
       - ./voice-gateway/static:/app/static:ro
       - voice_gateway_models:/models
+
+  # Dev firewall sidecar. Same verified fail-closed firewall/lease image as
+  # production, on separate dev control/egress networks and lease volume. The
+  # only inbound exception is new TCP 8787 arriving on the egress interface
+  # from the Docker host gateway for the loopback-only published port below.
+  worker-firewall-dev:
+    build:
+      context: ./worker
+      dockerfile: firewall/Dockerfile
+    image: skill-worker-firewall-dev:local
+    container_name: worker-firewall-dev
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    read_only: true
+    tmpfs:
+      - /run:rw,size=1m,mode=755
+      - /tmp:rw,size=8m,mode=1777
+    mem_limit: ${WORKER_FIREWALL_MEMORY_LIMIT:-128m}
+    cpus: ${WORKER_FIREWALL_CPUS:-0.5}
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:${WORKER_DEV_PORT:-8002}:8787"
+    networks:
+      worker-dev-control:
+        ipv4_address: ${WORKER_DEV_CONTROL_WORKER_IP:-172.31.1.10}
+      worker-dev-egress: {}
+    environment:
+      FIREWALL_CONTROL_IP: ${WORKER_DEV_CONTROL_WORKER_IP:-172.31.1.10}
+      FIREWALL_AGENT_CONTROL_IP: ${WORKER_DEV_CONTROL_HOST_IP:-172.31.1.1}
+      FIREWALL_CONTROL_PORT: "8787"
+      FIREWALL_LOOPBACK_FORWARD_SOURCE_IP: ${WORKER_DEV_EGRESS_GATEWAY_IP:-172.31.0.1}
+      FIREWALL_DNS_RESOLVERS: "1.1.1.1,8.8.8.8"
+      FIREWALL_LEASE_PATH: /run/worker-firewall/lease.json
+      FIREWALL_LEASE_REFRESH_SECONDS: ${WORKER_FIREWALL_LEASE_REFRESH_SECONDS:-2}
+      FIREWALL_LEASE_MAX_AGE_SECONDS: ${WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS:-10}
+    volumes:
+      - worker_dev_firewall_lease:/run/worker-firewall
+      - ./worker/firewall/resolv.conf:/etc/resolv.conf:ro
+
+  # Dev execution worker. Separate container, scratch/home/lease volumes and
+  # host workspace mounts matching the host dev agent; only the dev token and
+  # dev credentials are passed in.
+  worker-dev:
+    build:
+      context: ./worker
+      args:
+        WORKER_UID: ${WORKER_UID:-1000}
+        WORKER_GID: ${WORKER_GID:-1000}
+    image: skill-worker-dev:local
+    container_name: worker-dev
+    restart: unless-stopped
+    network_mode: "service:worker-firewall-dev"
+    depends_on:
+      worker-firewall-dev:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=${WORKER_TMP_SIZE:-64m},mode=1777
+    mem_limit: ${WORKER_MEMORY_LIMIT:-1g}
+    cpus: ${WORKER_CPUS:-1.0}
+    pids_limit: ${WORKER_PIDS_LIMIT:-256}
+    environment:
+      WORKER_AUTH_TOKEN: ${WORKER_DEV_AUTH_TOKEN:?WORKER_DEV_AUTH_TOKEN is required in root .env for pnpm dev}
+      WORKER_CREDENTIALS: '${WORKER_DEV_CREDENTIALS:-{}}'
+      WORKER_TZ: ${WORKER_TZ:-UTC}
+      WORKER_DEFAULT_TIMEOUT_SECONDS: ${WORKER_DEFAULT_TIMEOUT_SECONDS:-300}
+      WORKER_MAX_TIMEOUT_SECONDS: ${WORKER_MAX_TIMEOUT_SECONDS:-3600}
+      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-1}
+      WORKER_QUEUE_TIMEOUT_SECONDS: ${WORKER_QUEUE_TIMEOUT_SECONDS:-5}
+      WORKER_MAX_OUTPUT_BYTES: ${WORKER_MAX_OUTPUT_BYTES:-16777216}
+      WORKER_HEARTBEAT_SECONDS: ${WORKER_HEARTBEAT_SECONDS:-10}
+      WORKER_TERMINATE_GRACE_SECONDS: ${WORKER_TERMINATE_GRACE_SECONDS:-2}
+      WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS: ${WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS:-5}
+      WORKER_FIREWALL_LEASE_PATH: /run/worker-firewall/lease.json
+      WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS: ${WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS:-10}
+      WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS: ${WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS:-1}
+      WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS: ${WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS:-30}
+    volumes:
+      - worker_dev_workspace:/workspace
+      - worker_dev_home:/home/worker
+      - ./workspace/skills:/workspace/skills:ro
+      - ./workspace/bin:/workspace/bin:ro
+      - ./workspace/artifacts:/workspace/artifacts
+      - worker_dev_firewall_lease:/run/worker-firewall:ro
+      - ./worker/firewall/resolv.conf:/etc/resolv.conf:ro
+
+networks:
+  # Internal dev control network keeps the firewall's separate control/egress
+  # interface model. The host dev agent uses the loopback-published port below
+  # instead of joining this network; no production network is shared.
+  worker-dev-control:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${WORKER_DEV_CONTROL_SUBNET:-172.31.1.0/24}
+          gateway: ${WORKER_DEV_CONTROL_HOST_IP:-172.31.1.1}
+  # Separate dev egress bridge with an explicit gateway so the firewall can
+  # allow the host loopback published-port source without opening other hosts.
+  worker-dev-egress:
+    ipam:
+      config:
+        - subnet: ${WORKER_DEV_EGRESS_SUBNET:-172.31.0.0/24}
+          gateway: ${WORKER_DEV_EGRESS_GATEWAY_IP:-172.31.0.1}
+
+volumes:
+  worker_dev_workspace:
+  worker_dev_home:
+  worker_dev_firewall_lease:

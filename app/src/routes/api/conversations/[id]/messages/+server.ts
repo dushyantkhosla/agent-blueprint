@@ -5,6 +5,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { RequestHandler } from './$types';
 import { getRuntime } from '$lib/server/agent/harness';
 import { resolveActiveModel } from '$lib/server/agent/providers.ts';
+import { listChatModels } from '$lib/server/agent/chat-models';
+import { submitChatTurn } from '$lib/server/agent/chat-turn';
 
 export const POST: RequestHandler = async ({ params, request }) => {
   const runtime = await getRuntime();
@@ -15,6 +17,8 @@ export const POST: RequestHandler = async ({ params, request }) => {
     content?: unknown;
     whenBusy?: unknown;
     requestId?: unknown;
+    model?: unknown;
+    thinkingLevel?: unknown;
   };
   const validation = validateMessageContent(body.content);
   if (!validation.ok) return json({ error: validation.error }, { status: 400 });
@@ -26,6 +30,19 @@ export const POST: RequestHandler = async ({ params, request }) => {
   const requestId = typeof body.requestId === 'string' && body.requestId ? body.requestId : undefined;
 
   try {
+    if (body.model !== undefined || body.thinkingLevel !== undefined) {
+      const requested = body.model as { provider?: unknown; id?: unknown } | null;
+      const models = await listChatModels(runtime.models);
+      const chosen = models.find((model) => model.provider === requested?.provider && model.id === requested?.id);
+      if (!chosen || typeof body.thinkingLevel !== 'string' || !chosen.thinkingLevels.includes(body.thinkingLevel as typeof chosen.thinkingLevels[number])) {
+        return json({ error: 'Model or thinking level is not available.' }, { status: 400 });
+      }
+      const thinkingLevel = body.thinkingLevel as typeof chosen.thinkingLevels[number];
+      const id = await submitChatTurn(conversation, {
+        content, requestId, model: { provider: chosen.provider, modelId: chosen.id }, thinkingLevel
+      });
+      return json({ id }, { status: 202 });
+    }
     // The UI provider choice is global and applies to the next LLM call.
     await conversation.configure({ model: resolveActiveModel(runtime) }, BACKGROUND_CONTEXT);
     const submission = await conversation.submit(

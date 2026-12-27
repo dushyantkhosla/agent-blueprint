@@ -56,18 +56,19 @@ describe('Chat assistant reply rendering', () => {
   });
 });
 
-describe('Chat provider selector', () => {
+describe('Chat turn selector', () => {
   const source = readFileSync(
     new URL('../src/routes/chat/+page.svelte', import.meta.url),
     'utf8'
   );
 
-  it('loads provider options, changes the active provider, and hides model IDs', () => {
-    assert.match(source, /\/api\/providers/);
-    assert.match(source, /\/api\/provider'/);
-    assert.match(source, /providerOptions/);
-    assert.match(source, /activeProviderLabel/);
-    assert.ok(!source.includes('health?.model'));
+  it('sends the selected model and thinking level and disables sending while busy', () => {
+    assert.match(source, /\/api\/chat-models/);
+    assert.match(source, /aria-label="Model"/);
+    assert.match(source, /aria-label="Thinking level"/);
+    assert.match(source, /model: \{ provider: chosenModel\.provider, id: chosenModel\.id \}/);
+    assert.match(source, /sending \|\| busy/);
+    assert.ok(!source.includes('queueMode'));
   });
 });
 

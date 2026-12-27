@@ -14,6 +14,7 @@ import {
   providerDefinition,
   type ModelTarget
 } from './providers.ts';
+import { registerChatModels } from './chat-models.ts';
 
 type AgentModels = ReturnType<typeof builtinModels>;
 type SessionPreference = { requested: string; preferred?: string; sequence: number };
@@ -111,7 +112,8 @@ function streamWithFallback(
     }
     sequence = ++preference.sequence;
   }
-  const targets = fallbackTargetsFor(model.provider, configuredFallbacks);
+  // OpenRouter's ZDR restriction must not be bypassed by a fallback to another provider.
+  const targets = model.provider === 'openrouter' ? [] : fallbackTargetsFor(model.provider, configuredFallbacks);
   if (targets.length === 0) return start(model);
 
   const output = createAssistantMessageEventStream();
@@ -177,15 +179,27 @@ function streamWithFallback(
 export function withModelFallbacks(base: AgentModels, configuredFallbacks: readonly ModelTarget[] = []): AgentModels {
   const wrapped = Object.create(base) as AgentModels;
   const preferences = new Map<string, SessionPreference>();
+  const routing = <T extends { onPayload?: (payload: unknown, model: Model<Api>) => unknown | Promise<unknown> }>(candidate: Model<Api>, options: T | undefined): T | undefined => {
+    if (candidate.provider !== 'openrouter') return options;
+    return {
+      ...options,
+      onPayload: async (payload: unknown, model: Model<Api>) => {
+        const previous = await options?.onPayload?.(payload, model);
+        const body = previous ?? payload;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid OpenRouter request payload');
+        return { ...body, provider: { quantizations: ['fp4', 'fp8'], sort: 'price', zdr: true } };
+      }
+    } as T;
+  };
   wrapped.streamSimple = (model, context, options) =>
     streamWithFallback(base, model, configuredFallbacks, options?.sessionId, preferences, (candidate) =>
-      base.streamSimple(candidate, context, options)
+      base.streamSimple(candidate, context, routing(candidate, options))
     );
   wrapped.completeSimple = async (model, context, options) =>
     wrapped.streamSimple(model, context, options).result();
   wrapped.stream = (model, context, options) =>
     streamWithFallback(base, model, configuredFallbacks, options?.sessionId, preferences, (candidate) =>
-      base.stream(candidate, context, options)
+      base.stream(candidate, context, routing(candidate, options) as Parameters<AgentModels['stream']>[2])
     );
   wrapped.complete = async (model, context, options) =>
     wrapped.stream(model, context, options).result();
@@ -200,6 +214,7 @@ export type AgentModelsConfig = {
 
 export function createAgentModels(env: Record<string, string | undefined> = process.env): AgentModelsConfig {
   const baseModels = builtinModels();
+  registerChatModels(baseModels);
   const configuredFallbacks = parseModelTargets(env.MODEL_FALLBACKS ?? env.MODEL_FALLBACK);
   const models = withModelFallbacks(baseModels, configuredFallbacks);
   const modelProvider = env.MODEL_PROVIDER || env.PI_PROVIDER || inferProvider(env);

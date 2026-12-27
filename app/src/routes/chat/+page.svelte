@@ -87,23 +87,22 @@
     content?: unknown;
   };
 
-  type ProviderOption = { id: string; name: string };
+  type ChatModel = { provider: string; providerName: string; id: string; name: string; thinkingLevels: string[] };
 
   let conversations = $state<ConversationSummary[]>([]);
   let selectedId = $state<number | null>(null);
   let view = $state<ConversationView | null>(null);
   let memory = $state<MemoryItem[]>([]);
   let health = $state<{ agent: string; provider?: string; model: string } | null>(null);
-  let providerOptions = $state<ProviderOption[]>([]);
-  let activeProvider = $state('');
-  let changingProvider = $state(false);
+  let chatModels = $state<ChatModel[]>([]);
+  let selectedModel = $state('');
+  let thinkingLevel = $state('');
   let artifacts = $state<ArtifactInfo[]>([]);
   let loading = $state(true);
   let sending = $state(false);
   let errorMessage = $state('');
   let streamError = $state('');
   let draft = $state('');
-  let queueMode = $state<'followUp' | 'steer'>('followUp');
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let artifactsOpen = $state(false);
@@ -148,11 +147,7 @@
   let wasBusy = false;
 
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
-  const activeProviderLabel = $derived(
-    providerOptions.find((option) => option.id === activeProvider)?.name ??
-      health?.provider ??
-      activeProvider
-  );
+  const chosenModel = $derived(chatModels.find((model) => `${model.provider}:${model.id}` === selectedModel));
   const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
@@ -218,7 +213,7 @@
   });
 
   async function bootstrap() {
-    await Promise.all([loadHealth(), loadProviders(), refreshConversations(), refreshMemory()]);
+    await Promise.all([loadHealth(), loadChatModels(), refreshConversations(), refreshMemory()]);
     loading = false;
     if (conversations.length === 0) {
       await newConversation();
@@ -253,32 +248,25 @@
     }
   }
 
-  async function loadProviders() {
+  async function loadChatModels() {
     try {
-      const data = await api<{ activeProvider: string; providers: ProviderOption[] }>('/api/providers');
-      providerOptions = data.providers;
-      activeProvider = data.activeProvider;
-    } catch {
-      // Provider selector is non-fatal for the rest of the page.
+      const data = await api<{ models: ChatModel[]; defaultModel: { provider: string; modelId: string } }>('/api/chat-models');
+      chatModels = data.models;
+      const initial = chatModels.find((model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId) ?? chatModels[0];
+      if (initial) {
+        selectedModel = `${initial.provider}:${initial.id}`;
+        thinkingLevel = initial.thinkingLevels.includes('high') ? 'high' : initial.thinkingLevels[0];
+      }
+    } catch (error) {
+      errorMessage = errorText(error);
     }
   }
 
-  async function selectProvider(providerId: string) {
-    if (!providerId || providerId === activeProvider || changingProvider) return;
-    errorMessage = '';
-    changingProvider = true;
-    try {
-      const data = await api<{ activeProvider: string; providers: ProviderOption[] }>('/api/provider', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ provider: providerId, conversationId: selectedId ?? undefined })
-      });
-      activeProvider = data.activeProvider;
-      providerOptions = data.providers;
-    } catch (error) {
-      errorMessage = errorText(error);
-    } finally {
-      changingProvider = false;
+  function changeModel(value: string) {
+    selectedModel = value;
+    const model = chatModels.find((item) => `${item.provider}:${item.id}` === value);
+    if (model && !model.thinkingLevels.includes(thinkingLevel)) {
+      thinkingLevel = model.thinkingLevels.includes('high') ? 'high' : model.thinkingLevels[0];
     }
   }
 
@@ -390,7 +378,7 @@
 
   async function sendMessage() {
     const content = draft.trim();
-    if (!content || !selectedId || sending) return;
+    if (!content || !selectedId || sending || busy || !chosenModel || !thinkingLevel) return;
     errorMessage = '';
     sending = true;
     try {
@@ -399,7 +387,8 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           content,
-          whenBusy: queueMode,
+          model: { provider: chosenModel.provider, id: chosenModel.id },
+          thinkingLevel,
           requestId: crypto.randomUUID()
         })
       });
@@ -975,29 +964,11 @@
       <DropdownMenu>
         <DropdownMenuTrigger
           class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
-          ariaLabel={activeProviderLabel ? `Menu (model: ${activeProviderLabel})` : 'Menu'}
+          ariaLabel="Menu"
         >
           <Menu class="h-4 w-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={8} class="claude-theme max-h-[80vh] w-64 overflow-y-auto p-1.5">
-          {#if providerOptions.length > 0}
-            <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-              Model
-            </div>
-            {#each providerOptions as option (option.id)}
-              <DropdownMenuItem
-                disabled={changingProvider}
-                onSelect={() => void selectProvider(option.id)}
-              >
-                <span class="flex-1 truncate">{option.name}</span>
-                {#if option.id === activeProvider}
-                  <Check class="h-3.5 w-3.5 text-muted-foreground" />
-                {/if}
-              </DropdownMenuItem>
-            {/each}
-            <DropdownMenuSeparator />
-          {/if}
-
           <DropdownMenuItem onSelect={() => void goto('/voice')}>
             <AudioLines class="h-4 w-4" /> <span class="flex-1">Voice</span>
           </DropdownMenuItem>
@@ -1267,35 +1238,21 @@
             disabled={!selectedId}
           />
           <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
-            <div class="flex items-center gap-2">
-              <div class="flex items-center rounded-full border border-border/70 bg-muted/40 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  class={cn(
-                    'rounded-full px-2.5 py-1 font-medium transition',
-                    queueMode === 'followUp'
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                  onclick={() => (queueMode = 'followUp')}
-                  title="Queue this message and run it after the current run finishes"
-                >
-                  Follow-up
-                </button>
-                <button
-                  type="button"
-                  class={cn(
-                    'rounded-full px-2.5 py-1 font-medium transition',
-                    queueMode === 'steer'
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                  onclick={() => (queueMode = 'steer')}
-                  title="Inject this message after the current tool round"
-                >
-                  Steer
-                </button>
-              </div>
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <select aria-label="Model" value={selectedModel} onchange={(event) => changeModel(event.currentTarget.value)} class="max-w-48 rounded-full border bg-background px-2 py-1 text-xs">
+                {#if chatModels.length === 0}<option value="">No models available</option>{/if}
+                {#each chatModels as model (`${model.provider}:${model.id}`)}
+                  <option value={`${model.provider}:${model.id}`}>{model.providerName}: {model.name}</option>
+                {/each}
+              </select>
+              <select aria-label="Thinking level" bind:value={thinkingLevel} disabled={!chosenModel} class="rounded-full border bg-background px-2 py-1 text-xs">
+                {#each chosenModel?.thinkingLevels ?? [] as level}
+                  <option value={level}>{level}</option>
+                {/each}
+              </select>
+              {#if chosenModel?.provider === 'opencode-go'}
+                <span class="text-[11px] text-muted-foreground" title="If the selected model fails, the configured fallback chain may use another model.">Fallbacks enabled</span>
+              {/if}
             </div>
             <div class="flex items-center gap-1.5">
               {#if busy}
@@ -1314,7 +1271,7 @@
                 size="icon"
                 class="rounded-full"
                 onclick={() => void sendMessage()}
-                disabled={!selectedId || !draft.trim() || sending}
+                disabled={!selectedId || !draft.trim() || sending || busy || !chosenModel || !thinkingLevel}
                 aria-label="Send message"
                 title="Send"
               >

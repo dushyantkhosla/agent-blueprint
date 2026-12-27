@@ -196,6 +196,17 @@ describe('model fallback configuration', () => {
 
   const context: Context = { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] };
 
+  it('does not fall back away from OpenRouter when its ZDR-restricted request fails', async () => {
+    const { base, calls } = fakeBase({
+      'openrouter/model': { stopReason: 'error', errorMessage: 'no matching endpoint' },
+      'opencode-go/fallback': { stopReason: 'stop', text: 'not ZDR' }
+    });
+    const models = withModelFallbacks(base, [{ provider: 'opencode-go', modelId: 'fallback' }]);
+    const result = await models.streamSimple(models.getModel('openrouter', 'model')!, context).result();
+    assert.equal(result.stopReason, 'error');
+    assert.deepEqual(calls, ['openrouter/model']);
+  });
+
   it('parses configured fallbacks and defaults Opencode GO to its free model', () => {
     assert.deepEqual(parseModelTargets('opencode/deepseek-v4.1-flash-free, openrouter/anthropic/claude'), [
       { provider: 'opencode', modelId: 'deepseek-v4.1-flash-free' },

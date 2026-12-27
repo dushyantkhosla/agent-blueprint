@@ -32,7 +32,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
   try {
     if (body.model !== undefined || body.thinkingLevel !== undefined) {
       const requested = body.model as { provider?: unknown; id?: unknown } | null;
-      const models = await listChatModels(runtime.models);
+      const models = await listChatModels(runtime.models, runtime);
       const chosen = models.find((model) => model.provider === requested?.provider && model.id === requested?.id);
       if (!chosen || typeof body.thinkingLevel !== 'string' || !chosen.thinkingLevels.includes(body.thinkingLevel as typeof chosen.thinkingLevels[number])) {
         return json({ error: 'Model or thinking level is not available.' }, { status: 400 });

@@ -342,3 +342,103 @@ def test_dev_script_compose_interpolation_succeeds_without_production_worker_tok
     assert host_env.get("WORKER_AUTH_TOKEN") == DEV_WORKER_SECRET
     assert compose_token not in env_out.read_text()
     assert PROD_WORKER_SECRET not in compose_env.values()
+
+
+def test_dev_script_uses_compose_quoting_interpolation_and_shell_precedence(
+    tmp_path,
+):
+    marker = tmp_path / "must-not-execute"
+    env_text = (
+        f"PWA_AUTH_TOKEN={PWA_SECRET}\n"
+        "WORKER_AUTH_TOKEN="
+        '"prod-${PWA_AUTH_TOKEN}"\n'
+        f"WORKER_DEV_AUTH_TOKEN=dev-$(touch {marker})\n"
+        "WORKER_DEV_CREDENTIALS='{\"ONLY\":\"$literal-${PWA_AUTH_TOKEN}\"}'\n"
+        "WORKER_DEV_PORT=18998\n"
+    )
+    project, _ = _dev_project(tmp_path, env_text)
+    bin_dir, docker_log, env_out = _fake_commands(tmp_path, project)
+    result = subprocess.run(
+        ["bash", str(project / "scripts" / "dev.sh")],
+        env={
+            **{key: value for key, value in os.environ.items() if key not in TOKEN_ENV_KEYS},
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists(), "dev.sh evaluated .env as shell code"
+    host_env = _parse_env_file(env_out)
+    assert host_env.get("WORKER_URL") == "http://127.0.0.1:18998"
+    assert host_env.get("WORKER_AUTH_TOKEN") == f"dev-$(touch {marker})"
+    assert "WORKER_DEV_CREDENTIALS" not in host_env
+    compose_env = _parse_env_file(tmp_path / "compose-env.txt")
+    assert compose_env.get("WORKER_DEV_AUTH_TOKEN") == f"dev-$(touch {marker})"
+    assert compose_env.get("WORKER_AUTH_TOKEN") == f"prod-{PWA_SECRET}"
+    assert (
+        compose_env.get("WORKER_DEV_CREDENTIALS")
+        == '{"ONLY":"$literal-${PWA_AUTH_TOKEN}"}'
+    )
+    for secret in (PWA_SECRET, f"prod-{PWA_SECRET}"):
+        assert secret not in result.stdout + result.stderr
+
+
+def test_dev_script_shell_environment_takes_precedence_over_dotenv(tmp_path):
+    env_text = (
+        f"PWA_AUTH_TOKEN={PWA_SECRET}\n"
+        "WORKER_AUTH_TOKEN=prod-token\n"
+        "WORKER_DEV_AUTH_TOKEN=file-dev-token\n"
+    )
+    project, _ = _dev_project(tmp_path, env_text)
+    bin_dir, docker_log, env_out = _fake_commands(tmp_path, project)
+    result = subprocess.run(
+        ["bash", str(project / "scripts" / "dev.sh")],
+        env={
+            **{key: value for key, value in os.environ.items() if key not in TOKEN_ENV_KEYS},
+            "WORKER_DEV_AUTH_TOKEN": PWA_SECRET,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "distinct" in combined
+    assert PWA_SECRET not in combined
+    assert not docker_log.exists()
+
+
+def test_dev_script_honors_dotenv_interpolation_and_multiline_credentials(tmp_path):
+    env_text = (
+        f"PWA_AUTH_TOKEN={PWA_SECRET}\n"
+        "WORKER_AUTH_TOKEN=prod-token\n"
+        f"WORKER_DEV_AUTH_TOKEN=\"dev-${{PWA_AUTH_TOKEN}}-suffix\"\n"
+        "WORKER_DEV_CREDENTIALS=\"multi\nline-$PWA_AUTH_TOKEN\"\n"
+        "WORKER_DEV_PORT=18997\n"
+    )
+    project, _ = _dev_project(tmp_path, env_text)
+    bin_dir, docker_log, env_out = _fake_commands(tmp_path, project)
+    result = subprocess.run(
+        ["bash", str(project / "scripts" / "dev.sh")],
+        env={
+            **{key: value for key, value in os.environ.items() if key not in TOKEN_ENV_KEYS},
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    expected_dev = f"dev-{PWA_SECRET}-suffix"
+    host_env = _parse_env_file(env_out)
+    assert host_env.get("WORKER_AUTH_TOKEN") == expected_dev
+    assert "WORKER_DEV_CREDENTIALS" not in host_env
+    compose_text = (tmp_path / "compose-env.txt").read_text()
+    compose_env = _parse_env_file(tmp_path / "compose-env.txt")
+    assert compose_env.get("WORKER_AUTH_TOKEN") == "prod-token"
+    assert compose_env.get("WORKER_DEV_AUTH_TOKEN") == expected_dev
+    assert f"WORKER_DEV_CREDENTIALS=multi\nline-{PWA_SECRET}\n" in compose_text
+    assert PWA_SECRET not in result.stdout + result.stderr

@@ -11,10 +11,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-set -a
-# shellcheck disable=SC1091
-source "$ROOT/.env"
-set +a
+# Load .env with Compose-compatible parsing and precedence (shell environment
+# wins over .env; values are never evaluated as shell code). Secrets stay in
+# the environment/private temp file and are not printed.
+# shellcheck source=scripts/worker-env-lib.sh
+source "$ROOT/scripts/worker-env-lib.sh"
+load_dotenv_compose "$ROOT/.env"
 
 # The host dev agent talks to the dev worker only. Validate the dedicated dev
 # token before touching Docker or reusing any production worker settings.

@@ -307,3 +307,68 @@ async def test_redaction_expansion_overrides_natural_exit_with_output_limit(tmp_
             "message": "command output exceeded limit",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_output_cap_does_not_emit_truncated_credential_prefix(tmp_path):
+    secret = "worker-secret-prefix-must-not-leak"
+    cap = 15
+    running = await start_worker(
+        make_config(tmp_path, max_output_bytes=cap),
+        credentials={"PREFIX_SECRET": secret},
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": f"printf 'prefix-%s' '{secret}'"},
+            ) as response:
+                events, _ = await collect_ndjson(response)
+    finally:
+        await running.stop()
+
+    streamed = output_text(events)
+    assert len(streamed.encode("utf-8")) <= cap
+    assert secret[:8] not in streamed
+    assert secret not in streamed
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": "output_limit",
+            "message": "command output exceeded limit",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_output_cap_smaller_than_secret_redacts_before_truncating(tmp_path):
+    secret = "worker-secret-longer-than-cap"
+    cap = 5
+    running = await start_worker(
+        make_config(tmp_path, max_output_bytes=cap),
+        credentials={"SMALL_CAP_SECRET": secret},
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": f"printf '%s' '{secret}'"},
+            ) as response:
+                events, _ = await collect_ndjson(response)
+    finally:
+        await running.stop()
+
+    streamed = output_text(events)
+    assert len(streamed.encode("utf-8")) <= cap
+    assert secret[:4] not in streamed
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": "output_limit",
+            "message": "command output exceeded limit",
+        }
+    ]

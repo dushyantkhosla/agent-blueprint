@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -652,3 +655,51 @@ async def test_entrypoint_sigterm_cleans_active_tree_and_exits_cleanly(tmp_path)
     assert terminal_events(events) == [
         {"type": "error", "code": "shutdown", "message": "worker is shutting down"}
     ]
+
+
+@pytest.mark.parametrize(
+    "reason,expected_code",
+    [("shutdown", "shutdown"), ("fence", "cleanup_failed")],
+)
+def test_supervisor_does_not_spawn_after_buffered_cancel(
+    tmp_path, reason, expected_code
+):
+    marker = tmp_path / f"{reason}-must-not-run"
+    request = {
+        "command": f"touch '{marker}'",
+        "cwd": str(tmp_path),
+        "env": {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"},
+        "timeout_seconds": 5.0,
+        "max_output_bytes": 1024,
+        "grace_seconds": 0.2,
+        "verify_timeout_seconds": 1.0,
+    }
+    stdin = (
+        json.dumps(request, separators=(",", ":"))
+        + "\n"
+        + json.dumps({"type": "cancel", "reason": reason}, separators=(",", ":"))
+        + "\n"
+    )
+    worker_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(worker_dir / "src")
+    result = subprocess.run(
+        [sys.executable, "-m", "skill_worker.supervisor"],
+        cwd=worker_dir,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines() if line]
+    assert all(event.get("type") != "started" for event in events)
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": expected_code,
+            "message": "worker is shutting down" if reason == "shutdown" else "worker fenced; command was terminated",
+        }
+    ]
+    assert not marker.exists()

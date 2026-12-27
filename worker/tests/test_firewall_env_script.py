@@ -133,3 +133,66 @@ def test_empty_shell_environment_token_fails_even_when_dotenv_sets_one(tmp_path)
     assert result.returncode != 0
     assert "WORKER_AUTH_TOKEN" in result.stdout + result.stderr
     assert "worker-secret-value" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "env_text",
+    [
+        'PWA_AUTH_TOKEN=interpolated-secret\nWORKER_AUTH_TOKEN="${PWA_AUTH_TOKEN}"\n',
+        'PWA_AUTH_TOKEN=interpolated-secret\nWORKER_AUTH_TOKEN=$PWA_AUTH_TOKEN\n',
+        'PWA_AUTH_TOKEN=interpolated-secret\nWORKER_AUTH_TOKEN=${MISSING:-interpolated-secret}\n',
+        'PWA_AUTH_TOKEN="multi\nline-secret"\nWORKER_AUTH_TOKEN=\'multi\nline-secret\'\n',
+        'PWA_AUTH_TOKEN=  padded-secret  \nWORKER_AUTH_TOKEN=padded-secret\n',
+    ],
+)
+def test_interpolated_multiline_and_whitespace_tokens_compare_by_compose_value(
+    tmp_path, env_text
+):
+    result = _run(tmp_path, env_text)
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "distinct" in combined
+    for secret in (
+        "interpolated-secret",
+        "line-secret",
+        "padded-secret",
+    ):
+        assert secret not in combined
+
+
+def test_shell_environment_interpolation_precedence_matches_compose(tmp_path):
+    env_text = (
+        "PWA_AUTH_TOKEN=file-pwa-value\n"
+        "WORKER_AUTH_TOKEN=${PWA_AUTH_TOKEN}\n"
+    )
+    # A shell PWA token changes what the .env reference expands to, so both
+    # effective tokens are the shell value (not the file's value).
+    bad = _run(tmp_path, env_text, {"PWA_AUTH_TOKEN": "shell-pwa-value"})
+    assert bad.returncode != 0
+    combined = bad.stdout + bad.stderr
+    assert "distinct" in combined
+    assert "shell-pwa-value" not in combined
+    assert "file-pwa-value" not in combined
+
+    # A shell worker token still overrides the .env interpolation result.
+    ok = _run(tmp_path, env_text, {"WORKER_AUTH_TOKEN": "shell-worker-value"})
+    assert ok.returncode == 0, ok.stderr
+    assert "shell-worker-value" not in ok.stdout + ok.stderr
+    assert "file-pwa-value" not in ok.stdout + ok.stderr
+
+
+@pytest.mark.parametrize(
+    "env_text",
+    [
+        'PWA_AUTH_TOKEN=parse-error-secret\nWORKER_AUTH_TOKEN="${PWA_AUTH_TOKEN"\n',
+        'PWA_AUTH_TOKEN=parse-error-secret\nWORKER_AUTH_TOKEN="unterminated\n',
+        'PWA_AUTH_TOKEN=parse-error-secret\nWORKER_AUTH_TOKEN=${MISSING:?parse-error-secret}\n',
+    ],
+)
+def test_unsupported_or_malformed_dotenv_fails_closed_without_secrets(
+    tmp_path, env_text
+):
+    result = _run(tmp_path, env_text)
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "parse-error-secret" not in combined

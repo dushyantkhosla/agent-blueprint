@@ -252,7 +252,7 @@
     try {
       const data = await api<{ models: ChatModel[]; defaultModel: { provider: string; modelId: string } }>('/api/chat-models');
       chatModels = data.models;
-      const initial = chatModels.find((model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId) ?? chatModels[0];
+      const initial = chatModels.find((model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId);
       if (initial) {
         selectedModel = `${initial.provider}:${initial.id}`;
         thinkingLevel = initial.thinkingLevels.includes('high') ? 'high' : initial.thinkingLevels[0];

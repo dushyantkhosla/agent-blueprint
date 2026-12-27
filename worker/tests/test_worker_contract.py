@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import socket
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -413,3 +416,206 @@ def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def _make_exec_request(body: dict) -> object:
+    from starlette.requests import Request
+
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(body).encode("utf-8"),
+                "more_body": False,
+            }
+        return {"type": "http.disconnect"}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/exec",
+            "root_path": "",
+            "scheme": "http",
+            "query_string": b"",
+            "headers": [
+                (b"authorization", AUTH_HEADERS["Authorization"].encode("utf-8")),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 1234),
+            "server": ("127.0.0.1", 80),
+            "http_version": "1.1",
+        },
+        receive,
+    )
+
+
+def _exec_endpoint(app):
+    route = next(
+        route
+        for route in app.routes
+        if getattr(route, "path", None) == "/exec"
+        and getattr(route, "methods", None)
+        and "POST" in route.methods
+    )
+    return route.endpoint
+
+
+@pytest.mark.asyncio
+async def test_prefetch_cancellation_closes_iterator_and_releases_slot(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    try:
+        entered = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def blocked(_request, control=None):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+                yield {"type": "error", "code": "fenced", "message": "fenced"}
+            finally:
+                closed.set()
+
+        running.app.state.runtime.runner.execute = blocked
+        endpoint = _exec_endpoint(running.app)
+        task = asyncio.create_task(endpoint(_make_exec_request({"command": "true"})))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(closed.wait(), timeout=2)
+
+        async def reject(_request, control=None):
+            yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+        running.app.state.runtime.runner.execute = reject
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 503
+        assert json.loads(response.body)["error"]["code"] == "fenced"
+    finally:
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_prefetch_rejection_closes_iterator_and_releases_slot(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    try:
+        closed = asyncio.Event()
+
+        async def reject(_request, control=None):
+            try:
+                yield {"type": "error", "code": "fenced", "message": "fenced"}
+            finally:
+                closed.set()
+
+        running.app.state.runtime.runner.execute = reject
+        endpoint = _exec_endpoint(running.app)
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 503
+        assert json.loads(response.body)["error"]["code"] == "fenced"
+        await asyncio.wait_for(closed.wait(), timeout=2)
+
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 503
+        assert json.loads(response.body)["error"]["code"] == "fenced"
+    finally:
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_prefetch_error_closes_iterator_and_releases_slot(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    try:
+        closed = asyncio.Event()
+
+        async def broken(_request, control=None):
+            try:
+                raise RuntimeError("prefetch failed")
+                yield
+            finally:
+                closed.set()
+
+        running.app.state.runtime.runner.execute = broken
+        endpoint = _exec_endpoint(running.app)
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 200
+        sent = []
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await response(
+            {"type": "http", "method": "POST", "path": "/exec"},
+            receive,
+            send,
+        )
+        body = b"".join(
+            message.get("body", b"")
+            for message in sent
+            if message.get("type") == "http.response.body"
+        )
+        events = [json.loads(line) for line in body.splitlines() if line]
+        assert events == [
+            {
+                "type": "error",
+                "code": "internal_error",
+                "message": "internal worker error",
+            }
+        ]
+        await asyncio.wait_for(closed.wait(), timeout=2)
+
+        async def reject(_request, control=None):
+            yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+        running.app.state.runtime.runner.execute = reject
+        second = await endpoint(_make_exec_request({"command": "true"}))
+        assert second.status_code == 503
+        assert json.loads(second.body)["error"]["code"] == "fenced"
+    finally:
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_execute_failure_during_prefetch_releases_slot(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    try:
+        def broken(_request, control=None):
+            raise RuntimeError("execute failed")
+
+        running.app.state.runtime.runner.execute = broken
+        endpoint = _exec_endpoint(running.app)
+        with pytest.raises(RuntimeError):
+            await endpoint(_make_exec_request({"command": "true"}))
+
+        async def reject(_request, control=None):
+            yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+        running.app.state.runtime.runner.execute = reject
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 503
+        assert json.loads(response.body)["error"]["code"] == "fenced"
+    finally:
+        await running.stop()

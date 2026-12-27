@@ -337,7 +337,6 @@ class CommandRunner:
                 "cwd": session.frame["cwd"],
                 "env": build_clean_environment(self.config),
                 "timeout_seconds": float(session.frame["timeout_seconds"]),
-                "max_output_bytes": self.config.max_output_bytes,
                 "grace_seconds": self.config.terminate_grace_seconds,
                 "verify_timeout_seconds": self.config.cleanup_verify_timeout_seconds,
                 "test_fail_cleanup_verification": self.config.test_fail_cleanup_verification,

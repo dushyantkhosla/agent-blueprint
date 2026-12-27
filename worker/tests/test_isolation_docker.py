@@ -75,8 +75,10 @@ def test_bootstrap_separates_identities_capabilities_and_secrets_in_container(
     workspace = base / "workspace"
     home = base / "home"
     workspace.mkdir(exist_ok=True)
+    (workspace / "artifacts").mkdir(exist_ok=True)
     home.mkdir(exist_ok=True)
     workspace.chmod(0o777)
+    (workspace / "artifacts").chmod(0o777)
     home.chmod(0o777)
     port = _free_port()
     name = f"skill-worker-isolation-test-{os.getpid()}"

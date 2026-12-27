@@ -31,6 +31,8 @@ class RunnerClient:
         self._pending: dict[str, asyncio.Queue[Any]] = {}
         self._ready = asyncio.Event()
         self._closed = False
+        self.workspace_writable = True
+        self.workspace_errors: tuple[str, ...] = ()
         self._on_disconnected = on_disconnected
         self._on_fence = on_fence
         self._on_shutdown_done = on_shutdown_done
@@ -55,6 +57,9 @@ class RunnerClient:
             sock=sock, limit=MAX_IPC_LINE_BYTES
         )
         self._closed = False
+        self._ready.clear()
+        self.workspace_writable = True
+        self.workspace_errors = ()
         self._shutdown_done.clear()
         self.shutdown_verified = None
         self._read_task = asyncio.create_task(self._read_loop())
@@ -110,6 +115,16 @@ class RunnerClient:
                     break
                 frame_type = frame.get("type")
                 if frame_type == "ready":
+                    self.workspace_writable = (
+                        frame.get("workspace_writable") is not False
+                    )
+                    errors = frame.get("workspace_errors")
+                    if isinstance(errors, list):
+                        self.workspace_errors = tuple(
+                            item for item in errors if isinstance(item, str)
+                        )
+                    else:
+                        self.workspace_errors = ()
                     self._ready.set()
                     continue
                 if frame_type == "fence":
@@ -140,6 +155,7 @@ class RunnerClient:
         finally:
             self._closed = True
             self._ready.clear()
+            self.workspace_writable = False
             for queue in list(self._pending.values()):
                 with suppress(Exception):
                     queue.put_nowait(DISCONNECTED_EVENT)

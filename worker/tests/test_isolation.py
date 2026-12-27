@@ -61,6 +61,8 @@ def bootstrap_env(
     *,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "artifacts").mkdir(parents=True, exist_ok=True)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PYTHONPATH": str(WORKER_DIR / "src"),

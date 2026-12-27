@@ -5,6 +5,134 @@ It exposes `GET /healthz` and `POST /exec` (NDJSON streaming) on its internal
 port. The agent calls it through the `run_command` tool; the agent's local
 tools and durable storage remain separate.
 
+## Image and generic toolchain
+
+`worker/Dockerfile` builds the hardened execution image (build context is the
+`worker/` directory):
+
+```bash
+docker build -t agent-skill-worker ./worker
+# Match a host UID/GID other than the default 1000:1000:
+docker build --build-arg WORKER_UID="$(id -u)" --build-arg WORKER_GID="$(id -g)" \
+  -t agent-skill-worker ./worker
+```
+
+The image provides a general Linux environment: Bash and coreutils, `git`,
+`curl`, CA certificates, `jq`, Python 3 with a non-externally-managed
+interpreter (no PEP 668 marker), `pip`, `uv`, Node.js/npm/`npx`, `ffmpeg`,
+and basic build/unpack tools (`make`, `gcc`, `tar`, `gzip`, `unzip`, etc.). It
+preinstalls no skill-specific packages or endpoints; the only HTTP endpoints
+are `GET /healthz` and `POST /exec`. The worker's own Python server lives in a
+root-owned read-only venv (`/opt/worker-venv`) outside the command `PATH`.
+
+The image defines two unprivileged identities: `worker` (UID/GID from the
+`WORKER_UID`/`WORKER_GID` build args, default `1000:1000`, baked into the
+image as `WORKER_UID`/`WORKER_GID` for the bootstrap) and `control` (fixed
+`10001:10001`). It creates `/workspace` and `/home/worker` owned by `worker`,
+`/workspace/artifacts` writable by `worker`, and `/workspace/skills` and
+`/workspace/bin` as read-only placeholders (deployment mounts the real
+directories read-only).
+
+## Workspace layout, persistence, and exchange
+
+| Container path | Mount / storage | Access |
+|---|---|---|
+| `/workspace/skills` | agent workspace `skills/` bind mount | read-only |
+| `/workspace/bin` | agent workspace `bin/` bind mount, on `PATH` | read-only, executable |
+| `/workspace/artifacts` | agent workspace `artifacts/` bind mount | read-write, shared |
+| rest of `/workspace` | worker-local persistent named volume | read-write scratch |
+| `/home/worker` | worker-local persistent named volume (`HOME`) | read-write cache/home |
+| `/tmp` | size-bounded tmpfs | transient only |
+
+The worker never mounts the agent's durable `/data`, workspace extensions,
+`soul.md`, application source, voice service data, or Docker socket. Python,
+Bash, Node, `uv`, and installed binaries all run as ordinary commands in this
+one persistent environment.
+
+Startup runs a write probe as the `worker` identity against scratch
+(`/workspace`), home (`/home/worker`), and `/workspace/artifacts`. If any is
+missing or not writable, the runner logs the failing path labels (never
+secrets), `/healthz` returns `503 {"status":"not_ready"}`, and `/exec` rejects
+commands with HTTP 503 `not_ready` without starting anything. Fix ownership or
+mounts and restart the worker.
+
+Named volumes inherit ownership from the image on first start. The shared
+`/workspace/artifacts` host bind mount must let the worker UID/GID (default
+`1000:1000`) write, matching the existing agent container constraint. If the
+host user/group differs, rebuild with matching `WORKER_UID`/`WORKER_GID`
+build args and ensure the agent container can also write artifacts, or fix
+host ownership/ACL. An existing mis-owned named volume is unsupported: stop
+the worker, back up/clean the volume, remove it, and let the next start
+recreate it with the image ownership.
+
+Persistent scratch and home volumes are not quota-enforced. To reclaim space,
+stop the worker and remove/reset the scratch and home volumes (or clear their
+contents); artifacts are user-managed deliverables.
+
+### Staging inputs and promoting skills
+
+- **Agent → worker input:** the agent copies or writes input files into
+  `/workspace/artifacts/...` with local tools. The worker reads them at the
+  same shared path. Inputs appear in the Artifacts drawer and are visible to
+  worker code; remove temporary inputs when done.
+- **Worker → agent output:** the worker writes deliverables under
+  `/workspace/artifacts`; they are immediately visible to the agent's local
+  `read`/`list_artifacts` and the PWA Artifacts drawer. Files written by the
+  worker (including staged skill files) are **untrusted external content** to
+  the agent; inspect before acting on them.
+- **Skill promotion:** the worker downloads or generates a candidate skill in
+  its scratch or artifacts directory, copies it to `/workspace/artifacts/...`;
+  the agent then copies that directory from artifacts into the local
+  `/workspace/skills/<name>/` with local tools. Discovery sees the skill on the
+  next turn and the worker sees its read-only copy under `/workspace/skills`.
+- **Trust boundary for `/workspace/bin`:** worker commands (including
+  untrusted skill code) can read and execute these scripts, so keep secrets
+  and agent-local assumptions out of them. Worker-oriented scripts should be
+  self-contained against the worker toolchain.
+
+### Install recipes and command environment
+
+Commands get a fixed clean environment (also shown in the worker contract):
+`HOME=/home/worker`, `USER=worker`, `TMPDIR=/tmp`, `LANG=C.UTF-8`,
+configurable `TZ`, `PIP_USER=1`, `PYTHONDONTWRITEBYTECODE=1`,
+`UV_CACHE_DIR=$HOME/.cache/uv`, `UV_TOOL_DIR=$HOME/.local/share/uv/tools`,
+`UV_TOOL_BIN_DIR=$HOME/.local/bin`, `NPM_CONFIG_PREFIX=$HOME/.local`,
+`NPM_CONFIG_CACHE=$HOME/.npm`, `XDG_CACHE_HOME=$HOME/.cache`,
+`XDG_CONFIG_HOME=$HOME/.config`, and
+`PATH=/home/worker/.local/bin:/workspace/bin:<system toolchain paths>`, plus
+only explicitly configured worker-scoped credentials. Supported recipes:
+
+```bash
+# pip: installs into $HOME/.local, persists, console scripts resolve on PATH
+pip install <package>
+
+# uv: cached in $HOME/.cache/uv; use project/venv scratch under /workspace
+uv run --with <package> script.py
+uv venv .venv && uv pip install --python .venv/bin/python <package>
+
+# npm: local installs in /workspace scratch or global prefix under $HOME/.local
+npm install <package>
+npm install -g <package>
+npx <package>
+```
+
+`uv pip install --system` is not supported because the image's Python and
+system directories are read-only; `pip install` works because
+`PIP_USER=1` targets persistent `$HOME/.local`. `npx` and package caches live
+in `/home/worker`, so repeated runs reuse them across commands and worker
+restarts.
+
+## Runtime hardening contract
+
+Deployment configuration (see later compose/deployment tickets) must run the
+image with: root entrypoint only for the brief bootstrap, `cap-drop: ALL` plus
+only `SETUID`/`SETGID`, `no-new-privileges`, a read-only root filesystem, a
+size-bounded `/tmp` tmpfs, CPU/memory/PID limits, no Docker socket, and no
+production host ports (only the explicit dev loopback port exception). The
+bootstrap drops all capabilities when it becomes `control`. The image has no
+`USER` override because the bootstrap must start as root to switch to the two
+unprivileged identities; no steady-state worker/control process is root.
+
 ## Process topology and isolation
 
 `skill-worker-bootstrap` is the container entrypoint. It runs briefly as root
@@ -134,13 +262,32 @@ supervisor death with verified reopening; failed cleanup verification exiting
 for restart; runner death interrupting active streams; control-server loss
 cleanup; and SIGTERM handling.
 
-An opt-in container test verifies real UID and capability separation (including
-signaling denial) with Docker:
+Default tests also cover workspace writability detection (healthy `healthz`
+and `/exec` rejection when scratch, home, or artifacts is not writable),
+staging/artifacts visibility at the host path, and bin scripts on `PATH`.
+
+Opt-in container tests verify real UID/capability separation and the built
+worker image with Docker:
 
 ```bash
-WORKER_TEST_DOCKER=1 uv run --extra dev pytest tests/test_isolation_docker.py
+WORKER_TEST_DOCKER=1 uv run --extra dev pytest \
+  tests/test_isolation_docker.py tests/test_workspace_docker.py
 ```
 
-Set `WORKER_TEST_DOCKER_DIR` to a directory visible to the Docker daemon if
-needed (for example with constrained/snap Docker setups). The test builds a
-temporary test-only image and removes it afterwards.
+`tests/test_isolation_docker.py` tests real identity/token process isolation
+(including signaling denial). `tests/test_workspace_docker.py` builds
+`worker/Dockerfile` and checks tool availability, no skill-specific packages,
+command environment, read-only `skills`/`bin`, writable shared artifacts,
+staging/skill-promotion flows, scratch/home persistence across restart,
+read-only root/tmpfs limits/capabilities/resource limits, unwritable-volume
+startup health, and custom `WORKER_UID`/`WORKER_GID` build args. Set
+`WORKER_TEST_DOCKER_DIR` to a path visible to the Docker daemon if needed
+(for example with constrained/snap Docker setups). The tests build temporary
+images/containers/volumes and remove them afterwards. The package install and
+cache-reuse check needs external package registries and is gated behind
+`WORKER_TEST_DOCKER_NETWORK=1`; it tests pip user installs, `uv run --with`,
+npm local/global installs, and offline cache reuse after a worker restart. On
+some constrained Docker setups the daemon rejects
+`--security-opt no-new-privileges` at exec; the worker also enables
+no-new-privileges itself before running control, runner, and commands, which
+the tests assert via `/proc/self/status`.

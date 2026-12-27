@@ -196,3 +196,61 @@ def test_unsupported_or_malformed_dotenv_fails_closed_without_secrets(
     assert result.returncode != 0
     combined = result.stdout + result.stderr
     assert "parse-error-secret" not in combined
+
+
+def test_compose_valid_key_names_are_parsed(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "PWA_AUTH_TOKEN=key-name-secret\n"
+        "WORKER_AUTH_TOKEN=other-token\n"
+        "DASH-KEY=hyphen-value\n"
+        "DOT.KEY=dot-value\n"
+        "1DIGIT=digit-value\n"
+        "-LEADING=leading-value\n"
+    )
+    lib = Path(__file__).resolve().parents[2] / "scripts" / "worker-env-lib.sh"
+    for key, expected in (
+        ("DASH-KEY", "hyphen-value"),
+        ("DOT.KEY", "dot-value"),
+        ("1DIGIT", "digit-value"),
+        ("-LEADING", "leading-value"),
+    ):
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'source "{lib}"; env_value "$1" "$2"',
+                "_",
+                key,
+                str(env_file),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == expected
+    # The preflight still compares effective token values without leaking.
+    check = _run(
+        tmp_path,
+        "PWA_AUTH_TOKEN=key-name-secret\nWORKER_AUTH_TOKEN=other-token\nDASH-KEY=x\n",
+    )
+    assert check.returncode == 0, check.stderr
+
+
+def test_malformed_text_after_quoted_value_fails_closed_without_secret(tmp_path):
+    result = _run(
+        tmp_path,
+        "PWA_AUTH_TOKEN=malformed-quote-secret\n"
+        'WORKER_AUTH_TOKEN="malformed-quote-secret"junk\n',
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "malformed-quote-secret" not in combined
+
+    inline_comment = _run(
+        tmp_path,
+        'PWA_AUTH_TOKEN="pwa-secret" # comment\n'
+        "WORKER_AUTH_TOKEN='other-secret' # comment\n",
+    )
+    assert inline_comment.returncode == 0, inline_comment.stderr

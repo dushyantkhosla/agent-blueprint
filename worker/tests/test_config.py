@@ -25,6 +25,7 @@ def test_config_defaults_match_worker_contract():
     assert config.max_concurrency == 1
     assert config.queue_timeout_seconds == 5.0
     assert config.max_output_bytes == 16 * 1024 * 1024
+    assert config.response_send_timeout_seconds == 30.0
     assert config.heartbeat_seconds == 10.0
     assert config.terminate_grace_seconds == 2.0
     assert config.cleanup_verify_timeout_seconds == 5.0
@@ -45,6 +46,7 @@ def test_config_reads_environment_overrides():
             "WORKER_MAX_CONCURRENCY": "3",
             "WORKER_QUEUE_TIMEOUT_SECONDS": "0",
             "WORKER_MAX_OUTPUT_BYTES": "4096",
+            "WORKER_RESPONSE_SEND_TIMEOUT_SECONDS": "12.5",
             "WORKER_HEARTBEAT_SECONDS": "1.5",
             "WORKER_TERMINATE_GRACE_SECONDS": "0.5",
             "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": "1.25",
@@ -61,6 +63,7 @@ def test_config_reads_environment_overrides():
     assert config.max_concurrency == 3
     assert config.queue_timeout_seconds == 0.0
     assert config.max_output_bytes == 4096
+    assert config.response_send_timeout_seconds == 12.5
     assert config.heartbeat_seconds == 1.5
     assert config.terminate_grace_seconds == 0.5
     assert config.cleanup_verify_timeout_seconds == 1.25
@@ -90,6 +93,9 @@ def test_config_rejects_worker_token_equal_to_pwa_token():
         {"WORKER_DEFAULT_TIMEOUT_SECONDS": "100", "WORKER_MAX_TIMEOUT_SECONDS": "10"},
         {"WORKER_MAX_CONCURRENCY": "0"},
         {"WORKER_MAX_OUTPUT_BYTES": "0"},
+        {"WORKER_RESPONSE_SEND_TIMEOUT_SECONDS": "0"},
+        {"WORKER_RESPONSE_SEND_TIMEOUT_SECONDS": "-1"},
+        {"WORKER_RESPONSE_SEND_TIMEOUT_SECONDS": "nan"},
         {"WORKER_HEARTBEAT_SECONDS": "-1"},
         {"WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": "0"},
         {"WORKER_PORT": "70000"},

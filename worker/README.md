@@ -244,6 +244,13 @@ production worker stack:
   touched) fails closed with a clear message instead of reusing production
   credentials. `WORKER_DEV_CREDENTIALS` supplies optional dev-only
   worker-scoped credentials and is passed to `worker-dev` only.
+- Env parsing: `scripts/dev.sh` and the worker token preflight scripts parse
+  root `.env` through `scripts/worker-env-lib.sh`, which requires host
+  `python3` (or `python`) and follows Compose quoting/interpolation/precedence.
+  It fails closed on malformed or unsupported syntax, including trailing text
+  after a quoted value. Keys that are valid in Compose but not in bash (for
+  example `A-B`, `A.B`, leading digits) are parsed for checks but not exported
+  into the host dev shell; Compose reads those directly from `.env`.
 - Host dev agent: `scripts/dev.sh` hands the host Node process
   `WORKER_URL=http://127.0.0.1:<WORKER_DEV_PORT>` and
   `WORKER_AUTH_TOKEN=<dev token>`; production token/credentials and dev
@@ -343,10 +350,15 @@ container.
   grace use the variables documented by the worker contract
   (`WORKER_DEFAULT_TIMEOUT_SECONDS`, `WORKER_MAX_TIMEOUT_SECONDS`,
   `WORKER_MAX_CONCURRENCY`, `WORKER_QUEUE_TIMEOUT_SECONDS`,
-  `WORKER_MAX_OUTPUT_BYTES`, `WORKER_HEARTBEAT_SECONDS`,
-  `WORKER_TERMINATE_GRACE_SECONDS`, `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS`,
-  `WORKER_WORKSPACE_ROOT`, `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`,
-  `WORKER_PORT`). `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
+  `WORKER_MAX_OUTPUT_BYTES`, `WORKER_RESPONSE_SEND_TIMEOUT_SECONDS`,
+  `WORKER_HEARTBEAT_SECONDS`, `WORKER_TERMINATE_GRACE_SECONDS`,
+  `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS`, `WORKER_WORKSPACE_ROOT`,
+  `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`, `WORKER_PORT`).
+  `WORKER_RESPONSE_SEND_TIMEOUT_SECONDS` (default `30`, positive finite
+  seconds) bounds how long a single streamed HTTP response send may remain
+  blocked by a stalled reader before the response is abandoned and its
+  concurrency slot/output buffer are released; shutdown uses a separate short
+  send grace. `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
   supervisor or runner waits for `/proc` verification after SIGKILL before
   fencing and declaring cleanup unverified.
 - Firewall lease gating (`WORKER_FIREWALL_LEASE_PATH` default

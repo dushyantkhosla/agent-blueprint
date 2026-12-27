@@ -1,21 +1,31 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check-worker-env.sh"
+TOKEN_ENV_KEYS = ("PWA_AUTH_TOKEN", "WORKER_AUTH_TOKEN", "WORKER_DEV_AUTH_TOKEN")
 
 
-def _run(tmp_path: Path, env_text: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path,
+    env_text: str,
+    env_overrides: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env_file = tmp_path / ".env"
     env_file.write_text(env_text)
+    env = {key: value for key, value in os.environ.items() if key not in TOKEN_ENV_KEYS}
+    if env_overrides:
+        env.update(env_overrides)
     return subprocess.run(
         ["bash", str(SCRIPT), str(env_file)],
         capture_output=True,
         text=True,
         timeout=10,
+        env=env,
     )
 
 
@@ -59,3 +69,67 @@ def test_missing_empty_or_shared_worker_token_fails_closed_without_secret_values
     assert "pwa-secret-value" not in combined
     assert "shared-secret-value" not in combined
     assert "worker-secret-value" not in combined
+
+
+@pytest.mark.parametrize(
+    "pwa_line,worker_line",
+    [
+        ('PWA_AUTH_TOKEN="shared-secret-value"', "WORKER_AUTH_TOKEN=shared-secret-value"),
+        ("PWA_AUTH_TOKEN='shared-secret-value'", 'WORKER_AUTH_TOKEN="shared-secret-value"'),
+        ('PWA_AUTH_TOKEN="shared-secret-value"', "WORKER_AUTH_TOKEN='shared-secret-value'"),
+        ("PWA_AUTH_TOKEN='padded-secret   '", 'WORKER_AUTH_TOKEN="padded-secret   "'),
+    ],
+)
+def test_quoted_dotenv_tokens_are_compared_by_effective_value(
+    tmp_path, pwa_line, worker_line
+):
+    result = _run(tmp_path, f"{pwa_line}\n{worker_line}\n")
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "distinct" in combined
+    for secret in ("shared-secret-value", "padded-secret"):
+        assert secret not in combined
+
+
+def test_unquoting_keeps_distinct_tokens_distinct_and_ignores_comments(tmp_path):
+    result = _run(
+        tmp_path,
+        'PWA_AUTH_TOKEN="pwa secret" # login token\n'
+        "WORKER_AUTH_TOKEN='worker-secret' # worker token\n",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "env_overrides",
+    [
+        {"WORKER_AUTH_TOKEN": "pwa-secret-value"},
+        {"PWA_AUTH_TOKEN": "worker-secret-value"},
+    ],
+)
+def test_shell_environment_takes_precedence_over_dotenv_tokens(
+    tmp_path, env_overrides
+):
+    result = _run(
+        tmp_path,
+        "PWA_AUTH_TOKEN=pwa-secret-value\n"
+        "WORKER_AUTH_TOKEN=worker-secret-value\n",
+        env_overrides,
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "distinct" in combined
+    for secret in ("pwa-secret-value", "worker-secret-value"):
+        assert secret not in combined
+
+
+def test_empty_shell_environment_token_fails_even_when_dotenv_sets_one(tmp_path):
+    result = _run(
+        tmp_path,
+        "PWA_AUTH_TOKEN=pwa-secret-value\n"
+        "WORKER_AUTH_TOKEN=worker-secret-value\n",
+        {"WORKER_AUTH_TOKEN": ""},
+    )
+    assert result.returncode != 0
+    assert "WORKER_AUTH_TOKEN" in result.stdout + result.stderr
+    assert "worker-secret-value" not in result.stdout + result.stderr

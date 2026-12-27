@@ -39,25 +39,32 @@ def encode_event(event: dict[str, Any]) -> bytes:
     )
 
 
+def take_utf8_prefix(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0 or not text:
+        return ""
+    total = 0
+    count = 0
+    for char in text:
+        size = len(char.encode("utf-8"))
+        if total + size > max_bytes:
+            break
+        total += size
+        count += 1
+    return text[:count]
+
+
 def split_output_chunks(
     text: str, max_bytes: int = MAX_OUTPUT_CHUNK_BYTES
 ) -> list[str]:
     pieces: list[str] = []
     remaining = text
     while remaining:
-        byte_total = 0
-        char_count = 0
-        for char in remaining:
-            char_bytes = len(char.encode("utf-8"))
-            if byte_total + char_bytes > max_bytes:
-                break
-            byte_total += char_bytes
-            char_count += 1
-        if char_count == 0:
+        chunk = take_utf8_prefix(remaining, max_bytes)
+        if not chunk:
             # A single spec-compliant Unicode scalar is at most 4 bytes.
-            char_count = 1
-        pieces.append(remaining[:char_count])
-        remaining = remaining[char_count:]
+            chunk = remaining[:1]
+        pieces.append(chunk)
+        remaining = remaining[len(chunk) :]
     return pieces
 
 
@@ -106,6 +113,14 @@ def _utf8_length(value: str) -> int:
 
 def _reject_json_constant(_value: str) -> Any:
     raise ValueError("non-finite JSON constant")
+
+
+def _invalid_timeout() -> RequestError:
+    return RequestError(
+        400,
+        "invalid_timeout",
+        "timeout must be a positive number no greater than the maximum",
+    )
 
 
 def _resolve_cwd(workspace_root: Path, raw_cwd: str) -> Path:
@@ -169,19 +184,24 @@ def validate_exec_payload(raw_body: bytes, config: WorkerConfig) -> ExecRequest:
 
     if "timeout" in payload:
         timeout = payload["timeout"]
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-            or timeout > config.max_timeout_seconds
-        ):
-            raise RequestError(
-                400,
-                "invalid_timeout",
-                "timeout must be a positive number no greater than the maximum",
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise _invalid_timeout()
+        if isinstance(timeout, int):
+            invalid_timeout = (
+                timeout <= 0 or timeout > config.max_timeout_seconds
             )
-        timeout_seconds = float(timeout)
+        else:
+            invalid_timeout = (
+                not math.isfinite(timeout)
+                or timeout <= 0
+                or timeout > config.max_timeout_seconds
+            )
+        if invalid_timeout:
+            raise _invalid_timeout()
+        try:
+            timeout_seconds = float(timeout)
+        except OverflowError as exc:
+            raise _invalid_timeout() from exc
     else:
         timeout_seconds = float(config.default_timeout_seconds)
 

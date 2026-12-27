@@ -35,6 +35,7 @@ logic lives in `scripts/`. App deps belong in `app/package.json` (`cd app && npm
 
 ```bash
 cd voice-gateway && uv run pytest          # gateway suite
+cd worker && uv run --extra dev pytest     # worker suite
 node --experimental-strip-types --test app/tests/*.test.ts   # app unit tests (from repo root)
 cd app && npm run check                    # svelte-check
 ```

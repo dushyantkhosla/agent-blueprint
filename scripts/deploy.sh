@@ -227,6 +227,14 @@ if [ ! -f .env ]; then
     fi
     set_env PWA_AUTH_TOKEN "$PWA_TOKEN"
 
+    section "Execution worker"
+    WORKER_TOKEN=$(openssl rand -hex 24)
+    while [ "$WORKER_TOKEN" = "$PWA_TOKEN" ]; do
+      WORKER_TOKEN=$(openssl rand -hex 24)
+    done
+    set_env WORKER_AUTH_TOKEN "$WORKER_TOKEN"
+    echo "Generated a dedicated WORKER_AUTH_TOKEN (stored in .env, distinct from PWA_AUTH_TOKEN)."
+
     section "Model provider"
     echo "  1) openai       2) anthropic    3) opencode-go"
     echo "  4) openrouter   5) deepseek"
@@ -343,6 +351,14 @@ export AGENT_CONTAINER_PREFIX
 WEB_CONTAINER_NAME="${AGENT_CONTAINER_PREFIX}-web"
 set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 
+# --- Worker-token preflight (every run) ------------------------------------
+# The execution worker requires a dedicated non-empty bearer token that is
+# distinct from PWA_AUTH_TOKEN. Never print token values.
+if ! bash "$ROOT/scripts/check-worker-env.sh" "$ROOT/.env"; then
+  echo "Fix WORKER_AUTH_TOKEN in .env and re-run deploy." >&2
+  exit 1
+fi
+
 # --- Provider-key preflight (every run) ------------------------------------
 # OK if the key is in the host environment (compose reads it directly) or in
 # .env. Otherwise fail here with instructions instead of deploying broken.
@@ -456,4 +472,4 @@ if [ -n "${PUBLIC_URL_VAL:-}" ]; then
 else
   echo "Open http://localhost:${DEPLOY_PORT:-3000}"
 fi
-echo "Logs: docker compose logs -f agent voice-gateway"
+echo "Logs: docker compose logs -f agent voice-gateway worker worker-firewall"

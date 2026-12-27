@@ -71,6 +71,12 @@ root `package.json`: `dev` runs `./scripts/dev.sh` (below); `deploy` runs `./scr
 which creates `.env` interactively on first run (existing `.env` untouched), pre-creates the
 external network/volumes, then `docker compose up -d --build`.
 
+First-run setup also generates a dedicated `WORKER_AUTH_TOKEN` for the isolated
+execution worker (stored in `.env`, distinct from `PWA_AUTH_TOKEN`). An existing
+`.env` must add a non-empty `WORKER_AUTH_TOKEN` before deploying; `pnpm deploy`
+fails closed with a clear message if it is missing, empty, or equal to
+`PWA_AUTH_TOKEN`. See [Execution worker and firewall](#execution-worker-and-firewall).
+
 When ready, the log prints the local URL:
 
 ```text
@@ -160,8 +166,9 @@ transcript under the fallback model and the switch is logged.
 ├── docker-compose.yml              # web (Caddy :3000) + agent + voice-gateway on external agent-net; one .env
 ├── compose.dev.yaml                # Dev override (bind-mounted gateway src, --reload) used by scripts/dev.sh
 ├── package.json                    # pnpm/npm shortcuts only: `dev` and `deploy` -> scripts/
-├── scripts/                        # dev.sh (hot-reload stack) and deploy.sh (compose up -d --build)
+├── scripts/                        # dev.sh (hot-reload stack), deploy.sh (compose up -d --build), worker-env check
 ├── Caddyfile                       # Serves the PWA/API and proxies /voice WebSocket upgrades to voice-gateway
+├── worker/                         # Isolated execution worker server/runner image + tests; firewall/Dockerfile is its sidecar
 ├── voice-gateway/                  # Speech microservice (VAD/STT/TTS WebSocket), built as the root compose voice-gateway service; own compose.yaml is standalone/mock only
 ├── .env.example                    # Token, port, agent name, model, API keys
 ├── README.md
@@ -323,14 +330,92 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   "http://localhost:3000/api/conversations/$CID/messages"
 ```
 
+## Execution worker and firewall
+
+The agent's `run_command` tool executes arbitrary shell commands in a separate,
+persistent **execution worker** container. Local `read`, `write`, `edit`, local
+`bash`, Monty `python`, `codemode`, artifacts, memory, prompt assembly, and
+extensions keep their existing behavior; only `run_command` uses the worker.
+
+- **Production topology:** `worker` has no host ports and no network of its own.
+  It shares the network namespace of `worker-firewall` (`network_mode:
+  service:worker-firewall`), while the firewall sidecar is the only service with
+  `NET_ADMIN` (all other capabilities dropped, read-only root filesystem, no
+  host ports). Compose creates two worker networks: internal
+  `worker-control` (only `agent` and the firewall/worker namespace, static
+  addresses) and `worker-egress` (only the firewall/worker namespace, public
+  IPv4 egress). `web` and `voice-gateway` stay on `agent-net` only. Neither the
+  agent nor the worker gets the Docker socket.
+- **Agent control path:** the agent calls `WORKER_URL` (default
+  `http://worker:8787`, the control-network alias) with `WORKER_AUTH_TOKEN`.
+  The firewall only accepts new TCP 8787 connections on the control interface
+  from the configured agent control IP; worker commands cannot open new
+  connections back to the control network or reach private/LAN/host/metadata
+  addresses. The agent starts independently if the worker is unavailable and
+  surfaces worker errors through `run_command`; it never falls back to local
+  bash.
+- **Fail-closed lease:** the firewall installs IPv4/IPv6 default-DROP rules,
+  verifies the actual kernel ruleset, then refreshes a timestamp/counter lease
+  in a small shared volume. The worker waits for a fresh lease before
+  listening, checks it for `/healthz` and every `/exec`, and checks it
+  periodically while commands run. Rule/lease loss fences the worker, kills
+  active command trees, rejects new commands, and exits nonzero so Docker's
+  restart policy restarts worker/firewall; recovery requires a fresh verified
+  lease and current firewall network namespace. Active streams interrupted by a
+  firewall/worker restart may end as uncertain (no terminal event), which the
+  agent reports as `worker_interrupted`.
+- **Workspace mounts:** `/workspace/skills` and `/workspace/bin` are read-only
+  agent workspace mounts; `/workspace/artifacts` is the shared read-write
+  artifacts bind mount (worker writes appear immediately for local tools and
+  the Artifacts drawer); the rest of `/workspace` and `/home/worker` are
+  worker-local persistent named volumes (`worker_workspace`, `worker_home`);
+  `/tmp` is a bounded tmpfs. `worker_firewall_lease` is the shared lease volume.
+  Scratch/cache volumes are not quota-enforced: stop the worker, remove/reset
+  those volumes (or clear their contents), and let the next start recreate them
+  with the image ownership; artifacts are user-managed deliverables.
+- **Token and credentials (root `.env` only):** `WORKER_AUTH_TOKEN` is required,
+  non-empty, and distinct from `PWA_AUTH_TOKEN`; `scripts/deploy.sh` validates
+  it before building and Compose also refuses to interpolate a missing value.
+  Optional `WORKER_CREDENTIALS` is a JSON object mapping command-facing env
+  names to worker-scoped credential values; reserved names and invalid JSON
+  fail worker startup closed. Agent provider keys (`OPENAI_API_KEY`, etc.) are
+  never passed to the worker, even when a command-facing worker credential uses
+  the same name — set an independent, spend-capped/rotatable value in
+  `WORKER_CREDENTIALS`. Rotate credentials/tokens by editing root `.env` and
+  redeploying (agent for its token; worker for worker credentials).
+- **Worker settings:** optional root `.env` variables (defaults shown in
+  `.env.example`) configure timeouts, concurrency, output cap, heartbeat,
+  cleanup grace/verification, timezone, resource limits (`WORKER_MEMORY_LIMIT`,
+  `WORKER_CPUS`, `WORKER_PIDS_LIMIT`, `WORKER_TMP_SIZE`), firewall limits,
+  lease timing (`WORKER_FIREWALL_LEASE_*`), and static control-network
+  addresses (`WORKER_CONTROL_SUBNET`, `WORKER_CONTROL_AGENT_IP`,
+  `WORKER_CONTROL_WORKER_IP`, `WORKER_URL`). `WORKER_UID`/`WORKER_GID` (default
+  `1000:1000`) are worker image build args; rebuild with matching values if the
+  host artifacts owner differs. The worker image is generic: Python/pip user
+  installs, `uv`, Node/npm/npx, Bash, `ffmpeg`, and common utilities are
+  available with no skill-specific preinstalled packages or endpoints.
+- **Security limits to keep explicit:** worker code is untrusted and can read
+  `/workspace/bin` scripts, use worker-scoped credentials, write artifacts, and
+  reach public IPv4 internet; it can exfiltrate those by design. Output redaction
+  of exact worker credential/token values is best-effort across chunks only,
+  not a security boundary (encoded/transformed values, files, and network
+  traffic are not caught). Cleanup/containment does not stop
+  kernel-uninterruptible processes; an unobserved network partition is bounded
+  by transport detection and command timeout, not immediate disconnect.
+  Production firewall rules block private/reserved IPv4 and non-loopback IPv6
+  and drop unsolicited egress-inbound traffic; see `worker/README.md` for the
+  detailed contract and opt-in container checks.
+
 ## Operations guide
 
 - **Config changes:** edit `.env`, then `docker compose up -d` to recreate with new env. Rotating
   `PWA_AUTH_TOKEN` invalidates existing browser sessions.
 - **Extensions reload:** call `reload_harness` from chat, or `docker compose restart agent`.
 - **Health:** Compose healthcheck hits `/api/health` every 10s (`start_period: 20s`).
-- **Logs:** `docker compose logs -f agent`; Pi Durable non-fatal reports and extension load errors are
-  logged with `[pi-durable]` / `[agent]` prefixes.
+- **Logs:** `docker compose logs -f agent`; worker/firewall logs via `docker compose logs -f worker
+  worker-firewall` (minimal operational events only — no tokens, request bodies, command text,
+  output, or credential values). Pi Durable non-fatal reports and extension load errors are logged
+  with `[pi-durable]` / `[agent]` prefixes.
 - **Backup:** stop the service, then archive the named volume (single owner while stopped):
   ```bash
   docker compose stop agent
@@ -339,8 +424,10 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   docker compose start agent
   ```
   Adjust the volume name if your Compose project name differs (`docker volume ls`).
-- **Reset everything:** `docker compose down -v` removes the SQLite data volume and the voice-gateway
-  model cache volume (models re-download on next start).
+- **Reset everything:** `docker compose down -v` removes the SQLite data volume, the voice-gateway
+  model cache volume (models re-download on next start), and the worker scratch/home/firewall-lease
+  volumes. To reset only the worker scratch/cache, stop the worker and remove/reset the compose-
+  project-prefixed `worker_workspace`/`worker_home` volumes (artifacts are host bind-mounted files).
 - **Voice gateway:** logs via `docker compose logs -f voice-gateway`; health is internal-only at
   `voice-gateway:8000/healthz` (no host port in prod). In dev, the gateway container is
   `voice-gateway-dev` on loopback `:8001` and is not part of the prod project state.
@@ -350,7 +437,10 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   next model turn; no restart required for markdown/skills/scripts.
 - **Security:** keep the service on localhost or behind an authenticated TLS reverse proxy. Set
   `COOKIE_SECURE=true` when serving over HTTPS. The agent shell runs inside the container as `agent`
-  with file tools rooted at `/workspace`; do not mount Docker sockets or host credentials.
+  with file tools rooted at `/workspace`; do not mount Docker sockets or host credentials. The
+  execution worker is a separate unprivileged container behind the fail-closed firewall sidecar;
+  treat files it writes to artifacts as untrusted and remember worker-scoped credentials/artifacts
+  are exposed to worker code and public egress by design.
 - **Troubleshooting no model / 401 from provider:** check `docker compose logs agent`, confirm
   `MODEL_PROVIDER`/`MODEL_ID` exist in the pi-ai catalog and the matching API key is set in `.env`.
   If no model is configured, runs end with `runFailure.reason = no_model` and the UI shows it.

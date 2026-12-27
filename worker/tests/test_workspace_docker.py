@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -15,6 +16,7 @@ import httpx
 import pytest
 
 from conftest import AUTH_HEADERS, TOKEN
+from skill_worker.lease import write_lease
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
 DOCKER_ENABLED = os.environ.get("WORKER_TEST_DOCKER") == "1"
@@ -107,10 +109,20 @@ def _start_worker(
     bin_dir: Path | None = None,
     artifacts_dir: Path | None = None,
     artifacts_ro: bool = False,
+    lease_dir: Path | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> int:
     if port is None:
         port = _free_port()
+    if lease_dir is None:
+        lease_dir = (
+            Path(tempfile.gettempdir()) / f"worker-lease-{uuid.uuid4().hex[:8]}"
+        )
+    lease_dir.mkdir(parents=True, exist_ok=True)
+    lease_dir.chmod(0o755)
+    lease_file = lease_dir / "lease.json"
+    write_lease(lease_file, sequence=1)
+    lease_file.chmod(0o644)
     workspace_volume = workspace_volume or f"worker-ws-{uuid.uuid4().hex[:8]}"
     home_volume = home_volume or f"worker-home-{uuid.uuid4().hex[:8]}"
     args = [
@@ -138,6 +150,12 @@ def _start_worker(
         f"{workspace_volume}:/workspace",
         "-v",
         f"{home_volume}:/home/worker",
+        "-v",
+        f"{lease_dir}:/run/worker-firewall:ro",
+        "-e",
+        "WORKER_FIREWALL_LEASE_PATH=/run/worker-firewall/lease.json",
+        "-e",
+        "WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS=3600",
         "-e",
         f"WORKER_AUTH_TOKEN={TOKEN}",
         "-e",

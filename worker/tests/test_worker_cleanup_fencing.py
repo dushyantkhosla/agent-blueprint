@@ -7,7 +7,7 @@ import os
 import httpx
 import pytest
 
-from conftest import AUTH_HEADERS, collect_ndjson
+from conftest import AUTH_HEADERS, collect_ndjson, fresh_lease_env
 
 
 def output_text(events: list[dict]) -> str:
@@ -506,6 +506,7 @@ async def test_control_server_loss_still_cleans_command_tree(tmp_path):
     env["WORKER_HOME_DIR"] = str(tmp_path / "home")
     env["WORKER_TERMINATE_GRACE_SECONDS"] = "0.3"
     env["WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS"] = "1.0"
+    env.update(fresh_lease_env(tmp_path))
     server_process = subprocess.Popen(
         [sys.executable, "-m", "skill_worker.server"],
         cwd=worker_dir,
@@ -584,6 +585,7 @@ async def test_entrypoint_sigterm_cleans_active_tree_and_exits_cleanly(tmp_path)
     env["WORKER_HOME_DIR"] = str(tmp_path / "home")
     env["WORKER_TERMINATE_GRACE_SECONDS"] = "0.3"
     env["WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS"] = "1.0"
+    env.update(fresh_lease_env(tmp_path))
     server_process = subprocess.Popen(
         [sys.executable, "-m", "skill_worker.server"],
         cwd=worker_dir,

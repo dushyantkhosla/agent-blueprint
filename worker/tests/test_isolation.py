@@ -23,7 +23,7 @@ from skill_worker.config import (
     runner_env_from_config,
 )
 
-from conftest import AUTH_HEADERS, TOKEN, collect_ndjson
+from conftest import AUTH_HEADERS, TOKEN, collect_ndjson, fresh_lease_env
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
 PWA_SECRET = "pwa-agent-secret-do-not-leak"
@@ -75,6 +75,7 @@ def bootstrap_env(
         "PWA_AUTH_TOKEN": PWA_SECRET,
         "OPENAI_API_KEY": AGENT_KEY_SECRET,
         "OPENROUTER_API_KEY": AGENT_KEY_SECRET,
+        **fresh_lease_env(tmp_path),
     }
     if extra:
         env.update(extra)

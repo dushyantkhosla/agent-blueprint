@@ -5,7 +5,9 @@ import hmac
 import socket
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import AsyncIterator, Callable
 
 from fastapi import FastAPI, Request
@@ -24,6 +26,7 @@ from skill_worker.hardening import (
     enable_no_new_privs,
 )
 from skill_worker.ipc import RunnerClient
+from skill_worker.lease import check_lease
 from skill_worker.protocol import (
     MAX_BODY_BYTES,
     ExecRequest,
@@ -198,6 +201,12 @@ class WorkerRuntime:
         self._shutdown_verified: bool | None = None
         self._fatal_notified = False
         self._shutdown_timeout = 10.0
+        self._lease_path: Path | None = None
+        self._lease_max_age_seconds = 10.0
+        self._lease_lost = False
+        self._lease_loss_task: asyncio.Task[None] | None = None
+        self._last_lease_sequence: int | None = None
+        self._last_lease_timestamp: float | None = None
 
     def _trigger_fatal(self, code: int) -> None:
         if self.fatal_exit_code is None:
@@ -213,6 +222,55 @@ class WorkerRuntime:
     def workspace_writable(self) -> bool:
         return self.runner.workspace_writable
 
+    def lease_ready(self) -> bool:
+        if self._lease_path is None:
+            return True
+        status = check_lease(self._lease_path, self._lease_max_age_seconds)
+        if not status.fresh:
+            return False
+        if self._last_lease_sequence is not None:
+            # A firewall restart resets its counter to 1 and writes a fresh
+            # timestamp; treat any rollback or same-counter rewrite as lease
+            # loss so the worker exits and rejoins the current firewall
+            # network namespace even if the restart was faster than polling.
+            if status.sequence < self._last_lease_sequence:
+                return False
+            if (
+                status.sequence == self._last_lease_sequence
+                and status.timestamp != self._last_lease_timestamp
+            ):
+                return False
+        self._last_lease_sequence = status.sequence
+        self._last_lease_timestamp = status.timestamp
+        return True
+
+    def note_lease_unavailable(self) -> None:
+        if self.shutting_down or self.fatal_exit_code is not None:
+            return
+        self._lease_lost = True
+        self.fenced = True
+        if self._lease_loss_task is None:
+            self._lease_loss_task = asyncio.create_task(
+                self._fence_for_lease_loss()
+            )
+
+    async def _fence_for_lease_loss(self) -> None:
+        try:
+            print(
+                "skill-worker: firewall lease lost; fencing worker",
+                file=sys.stderr,
+            )
+            try:
+                await self.runner.send_fence("firewall_lease_lost")
+            except Exception:
+                self._trigger_fatal(1)
+                return
+            await asyncio.sleep(self._shutdown_timeout + 2.0)
+            if self.fatal_exit_code is None:
+                self._trigger_fatal(1)
+        except asyncio.CancelledError:
+            raise
+
     def _runner_disconnected(self) -> None:
         if self.shutting_down:
             return
@@ -223,7 +281,11 @@ class WorkerRuntime:
         if phase == "started":
             self.fenced = True
         elif phase == "verified":
-            if not self.shutting_down and self.fatal_exit_code is None:
+            if (
+                not self.shutting_down
+                and self.fatal_exit_code is None
+                and not self._lease_lost
+            ):
                 self.fenced = False
         elif phase == "unverified":
             self.fenced = True
@@ -240,6 +302,8 @@ class WorkerRuntime:
         config: WorkerConfig,
         runner_config: RunnerConfig | None = None,
     ) -> None:
+        self._lease_path = config.firewall_lease_path
+        self._lease_max_age_seconds = config.firewall_lease_max_age_seconds
         effective_runner_config = runner_config or RunnerConfig(
             workspace_root=config.workspace_root,
             home_dir=config.home_dir,
@@ -342,8 +406,57 @@ class WorkerRuntime:
 
     async def shutdown(self) -> None:
         await self.begin_shutdown()
+        if self._lease_loss_task is not None and not self._lease_loss_task.done():
+            self._lease_loss_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._lease_loss_task
         await self.runner.close()
         await self._stop_local_runner()
+
+
+async def wait_for_fresh_lease(config: WorkerConfig) -> bool:
+    if config.firewall_lease_path is None:
+        return True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + config.firewall_startup_timeout_seconds
+    while True:
+        if check_lease(
+            config.firewall_lease_path,
+            config.firewall_lease_max_age_seconds,
+        ).fresh:
+            return True
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(0.05, remaining))
+
+
+def wait_for_fresh_lease_sync(config: WorkerConfig) -> bool:
+    if config.firewall_lease_path is None:
+        return True
+    deadline = time.monotonic() + config.firewall_startup_timeout_seconds
+    while True:
+        if check_lease(
+            config.firewall_lease_path,
+            config.firewall_lease_max_age_seconds,
+        ).fresh:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
+async def _lease_monitor_loop(
+    runtime: WorkerRuntime, config: WorkerConfig
+) -> None:
+    while True:
+        await asyncio.sleep(config.firewall_lease_check_interval_seconds)
+        if runtime.shutting_down:
+            return
+        if not runtime.lease_ready():
+            runtime.note_lease_unavailable()
+            return
 
 
 def create_app(
@@ -362,10 +475,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if not await wait_for_fresh_lease(config):
+            raise RuntimeError("firewall lease is not fresh")
         await runtime.start(config, runner_config)
+        lease_task: asyncio.Task[None] | None = None
+        if config.firewall_lease_path is not None:
+            lease_task = asyncio.create_task(_lease_monitor_loop(runtime, config))
         try:
             yield
         finally:
+            if lease_task is not None:
+                lease_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await lease_task
             await runtime.shutdown()
 
     app = FastAPI(
@@ -383,8 +505,12 @@ def create_app(
             healthy = bool(readiness())
         except Exception:
             healthy = False
+        lease_ok = runtime.lease_ready()
+        if not lease_ok and not runtime.shutting_down:
+            runtime.note_lease_unavailable()
         ready = (
-            not runtime.fenced
+            lease_ok
+            and not runtime.fenced
             and not runtime.shutting_down
             and runtime.runner.ready
             and runtime.workspace_writable
@@ -403,6 +529,9 @@ def create_app(
         if runtime.shutting_down:
             return error_response(503, "shutting_down", "worker is shutting down")
         if runtime.fenced:
+            return error_response(503, "fenced", "worker is fenced")
+        if not runtime.lease_ready():
+            runtime.note_lease_unavailable()
             return error_response(503, "fenced", "worker is fenced")
         if not runtime.workspace_writable:
             return error_response(
@@ -424,6 +553,10 @@ def create_app(
             return error_response(503, "shutting_down", "worker is shutting down")
         if runtime.fenced:
             lease.release()
+            return error_response(503, "fenced", "worker is fenced")
+        if not runtime.lease_ready():
+            lease.release()
+            runtime.note_lease_unavailable()
             return error_response(503, "fenced", "worker is fenced")
         if not runtime.workspace_writable:
             lease.release()
@@ -454,6 +587,10 @@ def main() -> None:
     except OSError:
         print("skill-worker: failed to apply process hardening", file=sys.stderr)
         raise SystemExit(2)
+
+    if not wait_for_fresh_lease_sync(config):
+        print("skill-worker: firewall lease is not fresh", file=sys.stderr)
+        raise SystemExit(1)
 
     import uvicorn
 

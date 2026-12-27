@@ -5,7 +5,7 @@ import socket
 import httpx
 import pytest
 
-from conftest import AUTH_HEADERS, TOKEN, run_worker_entrypoint
+from conftest import AUTH_HEADERS, TOKEN, run_worker_entrypoint, fresh_lease_env
 
 
 @pytest.mark.asyncio
@@ -353,6 +353,7 @@ def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp
     env["WORKER_AUTH_TOKEN"] = TOKEN
     env["WORKER_WORKSPACE_ROOT"] = str(tmp_path)
     env["WORKER_HOME_DIR"] = str(tmp_path / "home")
+    env.update(fresh_lease_env(tmp_path))
     process = subprocess.Popen(
         [sys.executable, "-m", "skill_worker.server"],
         cwd=worker_dir,

@@ -437,9 +437,10 @@ async def test_runner_death_fences_worker_and_interrupts_active_stream(tmp_path)
                 detached_pid = await _wait_for_pid_file(
                     tmp_path / "runner-death-detached.pid"
                 )
-                runner = running.app.state.runtime._runner
-                assert runner is not None and runner.process is not None
-                os.kill(runner.process.pid, 9)
+                runtime = running.app.state.runtime
+                runner_process = runtime._runner_process
+                assert runner_process is not None
+                os.kill(runner_process.pid, 9)
                 async for line in lines:
                     if line:
                         events.append(json.loads(line))

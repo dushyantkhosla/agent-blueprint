@@ -9,6 +9,10 @@ import sys
 from contextlib import suppress
 from typing import Any
 
+from skill_worker.hardening import (
+    disable_core_dumps_and_tracing,
+    enable_no_new_privs,
+)
 from skill_worker.process_tree import (
     set_child_subreaper,
     set_parent_death_signal,
@@ -44,7 +48,9 @@ def _take_utf8_prefix(text: str, max_bytes: int) -> str:
 
 
 class CommandSupervisor:
-    def __init__(self, request: dict[str, Any]) -> None:
+    def __init__(
+        self, request: dict[str, Any], *, initial_stdin_bytes: bytes = b""
+    ) -> None:
         self.request = request
         self.proc: asyncio.subprocess.Process | None = None
         self.shell_pid: int | None = None
@@ -56,7 +62,7 @@ class CommandSupervisor:
         self._write_lock = asyncio.Lock()
         self._cancel_reason: str | None = None
         self._cancel_event = asyncio.Event()
-        self._stdin_buffer = bytearray()
+        self._stdin_buffer = bytearray(initial_stdin_bytes)
         self._stdin_eof = False
         self._broken_pipe = False
         self._emitted_output_bytes = 0
@@ -160,6 +166,28 @@ class CommandSupervisor:
                     reason = "cancelled"
                 self.request_cancel(reason)
 
+    def _consume_buffered_control(self) -> None:
+        self._on_stdin_readable_buffer_only()
+
+    def _on_stdin_readable_buffer_only(self) -> None:
+        while True:
+            newline = self._stdin_buffer.find(b"\n")
+            if newline < 0:
+                break
+            raw_line = bytes(self._stdin_buffer[:newline])
+            del self._stdin_buffer[: newline + 1]
+            if not raw_line:
+                continue
+            try:
+                message = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if isinstance(message, dict) and message.get("type") == "cancel":
+                reason = message.get("reason")
+                if not isinstance(reason, str) or reason not in CANCEL_ERROR_CODES:
+                    reason = "cancelled"
+                self.request_cancel(reason)
+
     async def _pump_output(self) -> None:
         assert self.proc is not None and self.proc.stdout is not None
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -241,6 +269,7 @@ class CommandSupervisor:
     async def run(self) -> int:
         loop = asyncio.get_running_loop()
         self._loop = loop
+        self._consume_buffered_control()
         os.set_blocking(0, False)
         loop.add_reader(0, self._on_stdin_readable)
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -339,10 +368,24 @@ class CommandSupervisor:
         await self.emit({"type": "error", "code": code, "message": message})
 
 
+def _read_initial_request(fd: int) -> tuple[bytes, bytes]:
+    buffer = bytearray()
+    while True:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return bytes(buffer), b""
+        buffer.extend(chunk)
+        index = buffer.find(b"\n")
+        if index >= 0:
+            return bytes(buffer[:index]), bytes(buffer[index + 1 :])
+
+
 def main() -> None:
     set_child_subreaper()
     set_parent_death_signal(signal.SIGTERM)
-    raw_line = sys.stdin.buffer.readline()
+    enable_no_new_privs()
+    disable_core_dumps_and_tracing()
+    raw_line, leftover = _read_initial_request(0)
     if not raw_line:
         raise SystemExit(2)
     try:
@@ -352,7 +395,9 @@ def main() -> None:
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         raise SystemExit(2)
 
-    exit_code = asyncio.run(CommandSupervisor(request).run())
+    exit_code = asyncio.run(
+        CommandSupervisor(request, initial_stdin_bytes=leftover).run()
+    )
     raise SystemExit(exit_code)
 
 

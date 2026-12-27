@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from skill_worker.config import WorkerConfig
-
-SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+from skill_worker.config import RunnerConfig, SYSTEM_PATH
 
 
-def build_clean_environment(config: WorkerConfig) -> dict[str, str]:
+def build_clean_environment(config: RunnerConfig) -> dict[str, str]:
     home = str(config.home_dir)
     workspace = str(config.workspace_root)
     env = {
@@ -25,4 +23,5 @@ def build_clean_environment(config: WorkerConfig) -> dict[str, str]:
         "XDG_CONFIG_HOME": f"{home}/.config",
         "PATH": f"{home}/.local/bin:{workspace}/bin:{SYSTEM_PATH}",
     }
+    env.update(dict(config.credentials))
     return env

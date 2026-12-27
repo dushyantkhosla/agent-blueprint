@@ -14,7 +14,7 @@ import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
 
-from skill_worker.config import WorkerConfig
+from skill_worker.config import RunnerConfig, WorkerConfig
 from skill_worker.server import create_app
 
 TOKEN = "worker-test-secret-token"
@@ -34,7 +34,7 @@ class RunningWorker:
         runtime = self.app.state.runtime
         if not self.task.done():
             try:
-                await asyncio.wait_for(runtime.begin_shutdown(), timeout=8)
+                await asyncio.wait_for(runtime.begin_shutdown(), timeout=10)
             except (asyncio.TimeoutError, Exception):
                 pass
             self.server.should_exit = True
@@ -51,7 +51,21 @@ async def start_worker(
     config: WorkerConfig,
     *,
     health_check: Callable[[], bool] | None = None,
+    credentials: dict[str, str] | None = None,
+    runner_config: RunnerConfig | None = None,
 ) -> RunningWorker:
+    if runner_config is None:
+        runner_config = RunnerConfig(
+            workspace_root=config.workspace_root,
+            home_dir=config.home_dir,
+            max_output_bytes=config.max_output_bytes,
+            heartbeat_seconds=config.heartbeat_seconds,
+            terminate_grace_seconds=config.terminate_grace_seconds,
+            cleanup_verify_timeout_seconds=config.cleanup_verify_timeout_seconds,
+            test_fail_cleanup_verification=config.test_fail_cleanup_verification,
+            tz=config.tz,
+            credentials=credentials or {},
+        )
     holder: dict[str, uvicorn.Server] = {}
 
     def on_fatal(_code: int) -> None:
@@ -59,7 +73,12 @@ async def start_worker(
         if server is not None and not server.should_exit:
             server.should_exit = True
 
-    app = create_app(config, health_check=health_check, on_fatal=on_fatal)
+    app = create_app(
+        config,
+        health_check=health_check,
+        runner_config=runner_config,
+        on_fatal=on_fatal,
+    )
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", 0))
@@ -103,6 +122,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> WorkerConfig:
         "max_output_bytes": 1024 * 1024,
         "heartbeat_seconds": 10.0,
         "terminate_grace_seconds": 0.2,
+        "cleanup_verify_timeout_seconds": 5.0,
         "host": "127.0.0.1",
         "port": 0,
         "tz": "UTC",

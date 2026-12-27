@@ -124,14 +124,78 @@ restarts.
 
 ## Runtime hardening contract
 
-Deployment configuration (see later compose/deployment tickets) must run the
-image with: root entrypoint only for the brief bootstrap, `cap-drop: ALL` plus
-only `SETUID`/`SETGID`, `no-new-privileges`, a read-only root filesystem, a
-size-bounded `/tmp` tmpfs, CPU/memory/PID limits, no Docker socket, and no
-production host ports (only the explicit dev loopback port exception). The
-bootstrap drops all capabilities when it becomes `control`. The image has no
-`USER` override because the bootstrap must start as root to switch to the two
+The root production compose file runs the image with: root entrypoint only for
+the brief bootstrap, `cap-drop: ALL` plus only `SETUID`/`SETGID`,
+`no-new-privileges`, a read-only root filesystem, a size-bounded `/tmp` tmpfs,
+CPU/memory/PID limits, no Docker socket, and no production host ports (only the
+explicit dev loopback port exception belongs to development). The bootstrap
+drops all capabilities when it becomes `control`. The image has no `USER`
+override because the bootstrap must start as root to switch to the two
 unprivileged identities; no steady-state worker/control process is root.
+
+## Production firewall and fail-closed lifecycle
+
+The root production stack (`docker-compose.yml`) adds a `worker-firewall`
+sidecar and runs `worker` with `network_mode: service:worker-firewall`:
+
+- Compose networks: internal `worker-control` (no default route; only `agent`
+  and the firewall/worker namespace via static addresses, default subnet
+  `172.30.0.0/24`, agent `.2`, firewall/worker `.10`) and `worker-egress`
+  (public IPv4 egress; only the firewall/worker namespace). `web` and
+  `voice-gateway` remain on `agent-net` only. Neither `agent` nor `worker` has
+  a Docker socket or a production host port; only `worker-firewall` has
+  `NET_ADMIN`.
+- The agent calls `WORKER_URL` (default `http://worker:8787`, the control-network
+  alias) with the required dedicated `WORKER_AUTH_TOKEN` from root `.env`
+  (validated non-empty/distinct from `PWA_AUTH_TOKEN` by `scripts/deploy.sh`
+  and refused by worker startup). The agent has no dependency on the worker
+  and starts independently, reporting worker errors through `run_command`.
+- `worker/firewall/Dockerfile` builds a small Python/iptables sidecar with a
+  read-only root filesystem, `NET_ADMIN` only, no host ports, and a tmpfs
+  `/run` (for the iptables lock) plus `/tmp`. It renders and installs:
+  - IPv4 filter table with default `DROP` policies on INPUT/OUTPUT/FORWARD:
+    loopback; control interface INPUT established/related plus new TCP 8787
+    only from the configured agent IP; control interface OUTPUT
+    established/related then REJECT new worker→control connections; egress
+    INPUT established/related only; egress OUTPUT established/related, new DNS
+    UDP/TCP 53 to public resolvers (`1.1.1.1`, `8.8.8.8` by default), then
+    REJECT for all private/reserved ranges (`0.0.0.0/8`, `10/8`,
+    `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0.0/24`,
+    `192.0.2.0/24`, `192.88.99.0/24`, `192.168/16`, `198.18/15`,
+    `198.51.100/24`, `203.0.113/24`, `224/3`), then public IPv4 egress allow;
+    FORWARD dropped.
+  - IPv6 filter table default `DROP` on INPUT/OUTPUT/FORWARD with only
+    loopback accepts, blocking non-loopback IPv6.
+- The sidecar clears any prior lease immediately at startup, installs the
+  rules, re-reads the actual kernel ruleset (`iptables -S`/`ip6tables -S`) and
+  verifies it exactly, then writes/refreshes `lease.json` (version, epoch
+  timestamp, counter; no secrets) into the shared `worker_firewall_lease`
+  volume mounted read-write only there and read-only at
+  `/run/worker-firewall` in the worker. Its watchdog repeats verification and
+  lease refresh every `FIREWALL_LEASE_REFRESH_SECONDS`; its healthcheck checks
+  both the kernel ruleset and lease freshness. On any failure it withholds or
+  clears the lease, logs a concise reason, and exits nonzero for Docker
+  restart.
+- Worker-side DNS uses the mounted public `worker/firewall/resolv.conf`
+  (`nameserver 1.1.1.1`, `8.8.8.8`) so Docker's internal service DNS is not
+  used. The worker control server waits for a fresh lease before binding a
+  listener (`WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS`, default 30s), checks it
+  on `/healthz`, before and after acquiring a command slot on `/exec`, and
+  periodically while commands run (`WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS`,
+  default 1s; `WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS`, default 10s). A missing,
+  stale, invalid, or failed lease fences the worker, sends a fence to the
+  runner to cancel and verify cleanup of active command trees, rejects new
+  work, makes `/healthz` return 503, and exits nonzero; Docker's restart policy
+  restarts worker/firewall, and the worker becomes ready again only after
+  rejoining the current firewall network namespace and seeing a fresh verified
+  lease. An active HTTP stream interrupted by a firewall/worker restart can
+  end without a terminal event (uncertain); the agent reports
+  `worker_interrupted` and never retries automatically.
+- Compose worker/firewall services use project-scoped volumes
+  `worker_workspace`, `worker_home`, and `worker_firewall_lease` (no fixed
+  global volume names). See root `.env.example` for all worker/firewall
+  settings, resource limits, static control-network addresses, and operational
+  notes including volume cleanup and UID/GID mapping.
 
 ## Process topology and isolation
 
@@ -220,6 +284,14 @@ container.
   `WORKER_PORT`). `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
   supervisor or runner waits for `/proc` verification after SIGKILL before
   fencing and declaring cleanup unverified.
+- Firewall lease gating (`WORKER_FIREWALL_LEASE_PATH` default
+  `/run/worker-firewall/lease.json`; `WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS`
+  default `10`; `WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS` default `1`;
+  `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` default `30`). An explicitly empty
+  lease path is a configuration error; a missing/stale/corrupt lease never
+  opens the listener or accepts commands. `WORKER_FIREWALL_LEASE_PATH` is
+  mounted read-only in production and the sidecar clears it before installing
+  rules.
 
 ## Redaction and logging limitations
 
@@ -265,14 +337,43 @@ cleanup; and SIGTERM handling.
 Default tests also cover workspace writability detection (healthy `healthz`
 and `/exec` rejection when scratch, home, or artifacts is not writable),
 staging/artifacts visibility at the host path, and bin scripts on `PATH`.
+Lease tests cover atomic lease write/read validation/freshness, startup waiting
+without listening, stale/missing lease health and `/exec` fencing, lease-loss
+cancellation of active/detached command trees, and nonzero process exit;
+firewall unit tests cover config validation, rendered rules/order, kernel
+ruleset verification/tamper detection, and root token preflight.
 
-Opt-in container tests verify real UID/capability separation and the built
-worker image with Docker:
+Opt-in container tests verify real UID/capability separation, the built worker
+image, and the production firewall topology with Docker:
 
 ```bash
 WORKER_TEST_DOCKER=1 uv run --extra dev pytest \
-  tests/test_isolation_docker.py tests/test_workspace_docker.py
+  tests/test_isolation_docker.py tests/test_workspace_docker.py \
+  tests/test_firewall_docker.py
+# Add WORKER_TEST_DOCKER_NETWORK=1 to include public IPv4 egress checks.
 ```
+
+`test_firewall_docker.py` copies the root compose inputs into an isolated
+project (unique compose project, container prefix, and control subnet), starts
+`worker-firewall` and `worker` from the root compose file, and checks root
+compose rendered isolation (agent control path, no worker dependency for agent,
+no host ports/app-network membership/Docker socket, capability and resource
+limits), startup/health/lease, worker mounts/environment/read-only root,
+control authentication restriction to the agent IP, worker→agent/internal block,
+private/metadata/host-gateway/egress-peer blocking, unsolicited egress inbound
+block, IPv6 DROP kernel rules, rule-loss fencing of an active detached command
+tree, firewall/worker restart and recovery only after fresh verification, and
+(with `WORKER_TEST_DOCKER_NETWORK=1`) public IPv4 egress/DNS. On constrained
+Docker setups (for example snap Docker) where the daemon rejects
+`--security-opt no-new-privileges` at exec, the test detects that condition and
+uses a test-only compose override removing that Docker option while still
+asserting the worker and firewall processes enable `NoNewPrivs=1` themselves;
+the production compose file retains `no-new-privileges`. Set
+`WORKER_TEST_DOCKER_DIR` to a path visible to the Docker daemon if needed. The
+test does not start `web`, `agent`, or `voice-gateway` containers (their
+production compose config is verified rendered); full-stack deployment and
+real agent-to-worker calls remain covered by the opt-in end-to-end acceptance
+and smoke checks.
 
 `tests/test_isolation_docker.py` tests real identity/token process isolation
 (including signaling denial). `tests/test_workspace_docker.py` builds

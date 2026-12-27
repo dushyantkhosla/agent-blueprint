@@ -18,6 +18,7 @@ from conftest import (
     collect_ndjson,
     make_config,
     start_worker,
+    fresh_lease_env,
 )
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
@@ -144,6 +145,7 @@ def test_bootstrap_stays_up_unhealthy_when_artifacts_are_unwritable(tmp_path):
         "WORKER_HOST": "127.0.0.1",
         "WORKER_PORT": str(port),
         "WORKER_BOOTSTRAP_TEST_SAME_UID": "1",
+        **fresh_lease_env(tmp_path),
     }
     process = subprocess.Popen(
         [sys.executable, "-m", "skill_worker.bootstrap"],

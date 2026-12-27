@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from conftest import AUTH_HEADERS, TOKEN, collect_ndjson
+from skill_worker.lease import write_lease
 
 WORKER_DIR = Path(__file__).resolve().parents[1]
 DOCKER_ENABLED = os.environ.get("WORKER_TEST_DOCKER") == "1"
@@ -80,6 +81,12 @@ def test_bootstrap_separates_identities_capabilities_and_secrets_in_container(
     workspace.chmod(0o777)
     (workspace / "artifacts").chmod(0o777)
     home.chmod(0o777)
+    lease_dir = base / "lease"
+    lease_dir.mkdir(exist_ok=True)
+    lease_dir.chmod(0o755)
+    lease_file = lease_dir / "lease.json"
+    write_lease(lease_file, sequence=1)
+    lease_file.chmod(0o644)
     port = _free_port()
     name = f"skill-worker-isolation-test-{os.getpid()}"
     run = _docker(
@@ -100,8 +107,14 @@ def test_bootstrap_separates_identities_capabilities_and_secrets_in_container(
         f"{workspace}:/workspace",
         "-v",
         f"{home}:/home/worker",
+        "-v",
+        f"{lease_dir}:/run/worker-firewall:ro",
         "-p",
         f"127.0.0.1:{port}:8787",
+        "-e",
+        "WORKER_FIREWALL_LEASE_PATH=/run/worker-firewall/lease.json",
+        "-e",
+        "WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS=3600",
         "-e",
         f"WORKER_AUTH_TOKEN={TOKEN}",
         "-e",

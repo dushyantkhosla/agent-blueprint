@@ -44,6 +44,8 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      WORKER_URL: ${WORKER_URL:-http://worker:8787}
+      WORKER_AUTH_TOKEN: ${WORKER_AUTH_TOKEN:?WORKER_AUTH_TOKEN is required in root .env}
     volumes:
       - ./workspace/soul.md:/workspace/soul.md:ro
       - ./workspace/skills:/workspace/skills
@@ -53,7 +55,9 @@ services:
       # Persistent Pi Durable SQLite database + state. Single container owns this volume.
       - agent_data:/data
     networks:
-      - agent-net
+      agent-net: {}
+      worker-control:
+        ipv4_address: ${WORKER_CONTROL_AGENT_IP:-172.30.0.2}
 
   # Speech backend (VAD/STT/TTS). No host port: Caddy proxies /voice WebSocket
   # upgrades to voice-gateway:8000 on agent-net. Configuration comes from the
@@ -100,6 +104,102 @@ services:
       retries: 5
       start_period: 20s
 
+  # Fail-closed egress/control firewall sidecar. It shares its network namespace
+  # with the worker (which has no network of its own), holds the only NET_ADMIN
+  # capability in the stack, verifies the kernel ruleset, and publishes a fresh
+  # lease that gates the worker's listener, health and every command.
+  worker-firewall:
+    build:
+      context: ./worker
+      dockerfile: firewall/Dockerfile
+    image: skill-worker-firewall:local
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-worker-firewall
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    read_only: true
+    tmpfs:
+      - /run:rw,size=1m,mode=755
+      - /tmp:rw,size=8m,mode=1777
+    mem_limit: ${WORKER_FIREWALL_MEMORY_LIMIT:-128m}
+    cpus: ${WORKER_FIREWALL_CPUS:-0.5}
+    pids_limit: 64
+    networks:
+      worker-control:
+        ipv4_address: ${WORKER_CONTROL_WORKER_IP:-172.30.0.10}
+        aliases:
+          - worker
+      worker-egress: {}
+    environment:
+      FIREWALL_CONTROL_IP: ${WORKER_CONTROL_WORKER_IP:-172.30.0.10}
+      FIREWALL_AGENT_CONTROL_IP: ${WORKER_CONTROL_AGENT_IP:-172.30.0.2}
+      FIREWALL_CONTROL_PORT: "8787"
+      FIREWALL_DNS_RESOLVERS: "1.1.1.1,8.8.8.8"
+      FIREWALL_LEASE_PATH: /run/worker-firewall/lease.json
+      FIREWALL_LEASE_REFRESH_SECONDS: ${WORKER_FIREWALL_LEASE_REFRESH_SECONDS:-2}
+      FIREWALL_LEASE_MAX_AGE_SECONDS: ${WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS:-10}
+    volumes:
+      - worker_firewall_lease:/run/worker-firewall
+      - ./worker/firewall/resolv.conf:/etc/resolv.conf:ro
+
+  # Generic isolated execution worker. It has no network of its own and no host
+  # ports: it shares the firewall sidecar's network namespace and talks only to
+  # the agent's authenticated control path.
+  worker:
+    build:
+      context: ./worker
+      args:
+        WORKER_UID: ${WORKER_UID:-1000}
+        WORKER_GID: ${WORKER_GID:-1000}
+    image: skill-worker:local
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-worker
+    restart: unless-stopped
+    network_mode: "service:worker-firewall"
+    depends_on:
+      worker-firewall:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=${WORKER_TMP_SIZE:-64m},mode=1777
+    mem_limit: ${WORKER_MEMORY_LIMIT:-1g}
+    cpus: ${WORKER_CPUS:-1.0}
+    pids_limit: ${WORKER_PIDS_LIMIT:-256}
+    environment:
+      WORKER_AUTH_TOKEN: ${WORKER_AUTH_TOKEN:?WORKER_AUTH_TOKEN is required in root .env}
+      WORKER_CREDENTIALS: '${WORKER_CREDENTIALS:-{}}'
+      WORKER_TZ: ${WORKER_TZ:-UTC}
+      WORKER_DEFAULT_TIMEOUT_SECONDS: ${WORKER_DEFAULT_TIMEOUT_SECONDS:-300}
+      WORKER_MAX_TIMEOUT_SECONDS: ${WORKER_MAX_TIMEOUT_SECONDS:-3600}
+      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-1}
+      WORKER_QUEUE_TIMEOUT_SECONDS: ${WORKER_QUEUE_TIMEOUT_SECONDS:-5}
+      WORKER_MAX_OUTPUT_BYTES: ${WORKER_MAX_OUTPUT_BYTES:-16777216}
+      WORKER_HEARTBEAT_SECONDS: ${WORKER_HEARTBEAT_SECONDS:-10}
+      WORKER_TERMINATE_GRACE_SECONDS: ${WORKER_TERMINATE_GRACE_SECONDS:-2}
+      WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS: ${WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS:-5}
+      WORKER_FIREWALL_LEASE_PATH: /run/worker-firewall/lease.json
+      WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS: ${WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS:-10}
+      WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS: ${WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS:-1}
+      WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS: ${WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS:-30}
+    volumes:
+      - worker_workspace:/workspace
+      - worker_home:/home/worker
+      - ./workspace/skills:/workspace/skills:ro
+      - ./workspace/bin:/workspace/bin:ro
+      - ./workspace/artifacts:/workspace/artifacts
+      - worker_firewall_lease:/run/worker-firewall:ro
+      - ./worker/firewall/resolv.conf:/etc/resolv.conf:ro
+
   # Optional Unix-domain-socket transport sidecar (see voice-gateway README).
   pi-socket-proxy:
     image: alpine/socat:1.8.0.3
@@ -128,6 +228,15 @@ networks:
   agent-net:
     name: agent-net
     external: true
+  # Dedicated worker-control network: internal only (no default route), joined
+  # only by the agent and the firewall/worker namespace with static addresses.
+  worker-control:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${WORKER_CONTROL_SUBNET:-172.30.0.0/24}
+  # Public egress bridge: only the firewall/worker namespace is attached.
+  worker-egress: {}
 
 volumes:
   agent_data:
@@ -137,3 +246,6 @@ volumes:
   pi_durable_socket:
     name: voice-gateway_pi_durable_socket
     external: true
+  worker_workspace:
+  worker_home:
+  worker_firewall_lease:

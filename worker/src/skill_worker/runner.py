@@ -229,6 +229,14 @@ class CommandRunner:
                     if not isinstance(reason, str):
                         reason = "cancelled"
                     await session.send_cancel(reason)
+            elif frame_type == "fence":
+                if not self.shutting_down and self._fence_task is None:
+                    reason = frame.get("reason")
+                    if not isinstance(reason, str) or not reason:
+                        reason = "fence"
+                    self._spawn_background(
+                        self._trigger_fence(reason, source=None, fatal=True)
+                    )
             elif frame_type == "shutdown":
                 if self._shutdown_task is None and not self.shutting_down:
                     self.shutting_down = True

@@ -134,6 +134,10 @@ class WorkerConfig:
     port: int = 8787
     tz: str = "UTC"
     ipc_fd: int | None = None
+    firewall_lease_path: Path | None = None
+    firewall_lease_max_age_seconds: float = 10.0
+    firewall_lease_check_interval_seconds: float = 1.0
+    firewall_startup_timeout_seconds: float = 30.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.auth_token, str) or not self.auth_token.strip():
@@ -142,6 +146,24 @@ class WorkerConfig:
             object.__setattr__(self, "workspace_root", Path(self.workspace_root))
         if not isinstance(self.home_dir, Path):
             object.__setattr__(self, "home_dir", Path(self.home_dir))
+        if self.firewall_lease_path is not None:
+            if not isinstance(self.firewall_lease_path, (str, Path)):
+                raise ConfigError("WORKER_FIREWALL_LEASE_PATH must be a path")
+            object.__setattr__(
+                self, "firewall_lease_path", Path(self.firewall_lease_path)
+            )
+            if not os.fspath(self.firewall_lease_path).strip():
+                raise ConfigError("WORKER_FIREWALL_LEASE_PATH must be non-empty")
+        _require_positive(
+            "firewall_lease_max_age_seconds", self.firewall_lease_max_age_seconds
+        )
+        _require_positive(
+            "firewall_lease_check_interval_seconds",
+            self.firewall_lease_check_interval_seconds,
+        )
+        _require_positive(
+            "firewall_startup_timeout_seconds", self.firewall_startup_timeout_seconds
+        )
         _require_positive("default_timeout_seconds", self.default_timeout_seconds)
         _require_positive("max_timeout_seconds", self.max_timeout_seconds)
         if self.default_timeout_seconds > self.max_timeout_seconds:
@@ -294,6 +316,11 @@ def config_from_env(env: Mapping[str, str] | None = None) -> WorkerConfig:
     workspace_root = Path(source.get("WORKER_WORKSPACE_ROOT", "/workspace"))
     home_dir = Path(source.get("WORKER_HOME_DIR", "/home/worker"))
     tz = source.get("WORKER_TZ", "UTC").strip() or "UTC"
+    lease_path_raw = source.get(
+        "WORKER_FIREWALL_LEASE_PATH", "/run/worker-firewall/lease.json"
+    )
+    if not isinstance(lease_path_raw, str) or not lease_path_raw.strip():
+        raise ConfigError("WORKER_FIREWALL_LEASE_PATH must be non-empty")
 
     return WorkerConfig(
         auth_token=token,
@@ -332,6 +359,16 @@ def config_from_env(env: Mapping[str, str] | None = None) -> WorkerConfig:
         port=_read_int(source, "WORKER_PORT", 8787, minimum=0),
         tz=tz,
         ipc_fd=_read_optional_int(source, "WORKER_IPC_FD", minimum=0),
+        firewall_lease_path=Path(lease_path_raw),
+        firewall_lease_max_age_seconds=_read_float(
+            source, "WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS", 10.0
+        ),
+        firewall_lease_check_interval_seconds=_read_float(
+            source, "WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS", 1.0
+        ),
+        firewall_startup_timeout_seconds=_read_float(
+            source, "WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS", 30.0
+        ),
     )
 
 
@@ -404,7 +441,18 @@ def control_env_from_config(config: WorkerConfig) -> dict[str, str]:
         "WORKER_HOST": config.host,
         "WORKER_PORT": str(config.port),
         "WORKER_TZ": config.tz,
+        "WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS": _float_text(
+            config.firewall_lease_max_age_seconds
+        ),
+        "WORKER_FIREWALL_LEASE_CHECK_INTERVAL_SECONDS": _float_text(
+            config.firewall_lease_check_interval_seconds
+        ),
+        "WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS": _float_text(
+            config.firewall_startup_timeout_seconds
+        ),
     }
+    if config.firewall_lease_path is not None:
+        env["WORKER_FIREWALL_LEASE_PATH"] = os.fspath(config.firewall_lease_path)
     if config.ipc_fd is not None:
         env["WORKER_IPC_FD"] = str(config.ipc_fd)
     return env

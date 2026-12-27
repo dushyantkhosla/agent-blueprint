@@ -93,6 +93,9 @@ class RunnerClient:
     async def send_shutdown(self) -> None:
         await self._send_frame({"type": "shutdown"})
 
+    async def send_fence(self, reason: str) -> None:
+        await self._send_frame({"type": "fence", "reason": reason})
+
     async def wait_shutdown_done(self, timeout: float) -> bool | None:
         try:
             await asyncio.wait_for(self._shutdown_done.wait(), timeout=timeout)

@@ -15,6 +15,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from skill_worker.config import RunnerConfig, WorkerConfig
+from skill_worker.lease import write_lease
 from skill_worker.server import create_app
 
 TOKEN = "worker-test-secret-token"
@@ -108,6 +109,25 @@ async def start_worker(
         server=server,
         task=task,
     )
+
+
+def write_test_lease(directory: Path) -> Path:
+    lease_dir = directory / "firewall-lease"
+    lease_dir.mkdir(exist_ok=True)
+    lease_dir.chmod(0o755)
+    lease = lease_dir / "lease.json"
+    write_lease(lease, sequence=1)
+    lease.chmod(0o644)
+    return lease
+
+
+def fresh_lease_env(directory: Path) -> dict[str, str]:
+    lease = write_test_lease(directory)
+    return {
+        "WORKER_FIREWALL_LEASE_PATH": str(lease),
+        "WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS": "3600",
+        "WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS": "2",
+    }
 
 
 def make_config(tmp_path: Path, **overrides: Any) -> WorkerConfig:

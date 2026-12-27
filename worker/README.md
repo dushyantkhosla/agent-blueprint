@@ -195,9 +195,14 @@ sidecar and runs `worker` with `network_mode: service:worker-firewall`:
   (Docker does not retry that failed start). The worker remains fenced
   throughout the wait and never reopens commands in the stale namespace; if no
   fresh lease appears before the timeout it still exits nonzero for fail-closed
-  restart/operator recovery. Docker's restart policy restarts worker/firewall,
-  and the worker becomes ready again only after joining the current firewall
-  network namespace and seeing a fresh verified lease. An active HTTP stream
+  restart/operator recovery. Prolonged firewall outage caveat: if the firewall
+  remains unavailable beyond `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` (default
+  30s), the worker exits nonzero by design and Docker can later race a restart
+  into a still-restarting network namespace; an operator must restart the
+  firewall and then the worker once the firewall is healthy (the worker never
+  runs unguarded). Docker's restart policy restarts worker/firewall, and the
+  worker becomes ready again only after joining the current firewall network
+  namespace and seeing a fresh verified lease. An active HTTP stream
   interrupted by a firewall/worker restart can end without a terminal event
   (uncertain); the agent reports `worker_interrupted` and never retries
   automatically.
@@ -419,9 +424,29 @@ worker/firewall stack with Docker:
 ```bash
 WORKER_TEST_DOCKER=1 uv run --extra dev pytest \
   tests/test_isolation_docker.py tests/test_workspace_docker.py \
-  tests/test_firewall_docker.py tests/test_worker_dev_docker.py
-# Add WORKER_TEST_DOCKER_NETWORK=1 to include public IPv4 egress checks.
+  tests/test_firewall_docker.py tests/test_worker_dev_docker.py \
+  tests/test_e2e_acceptance_docker.py
+# Add WORKER_TEST_DOCKER_NETWORK=1 to include public IPv4 egress and
+# pip/uv/npm install/cache-reuse checks.
 ```
+
+`test_e2e_acceptance_docker.py` is the opt-in end-to-end acceptance smoke
+check. It starts only `worker-firewall` and `worker` from an isolated copy of
+the root compose file (unique project, prefix, subnet, and images; no
+production container is touched), drives commands through the authenticated
+agent control path, and exercises unrelated command types, two synthetic
+multi-step skill workflows (media processing and staged data/skill promotion),
+pip/uv/npm installs and offline cache reuse after restart, scratch/home/artifact
+persistence, read-only skills/bin mounts, environment/UID/token/process
+isolation, cross-chunk redaction and clean logs, blocked/private/host/metadata/
+IPv6/control-network paths and public IPv4 egress, detached-child cleanup on
+normal exit/timeout/disconnect, firewall rule-loss fencing and automatic
+worker/firewall restart recovery, and the rendered production-vs-dev compose
+separation. See `docs/reports/issue-08-end-to-end-acceptance-smoke.md` for the
+verified run, commands, and unverified/infeasible items. On snap-confined Docker
+set `WORKER_TEST_DOCKER_DIR` to a host path visible to the Docker daemon, and
+also set `TMPDIR` to such a path when running `test_workspace_docker.py` (it
+writes temporary lease files under `TMPDIR` for bind mounting into containers).
 
 `test_worker_dev_docker.py` copies the root compose inputs into an isolated
 project, starts only `worker-dev`/`worker-firewall-dev` from

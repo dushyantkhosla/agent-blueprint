@@ -1018,6 +1018,7 @@ async def test_stalled_reader_after_command_finishes_releases_slot_bounded(tmp_p
             max_concurrency=1,
             queue_timeout_seconds=0,
             max_output_bytes=8 * 1024 * 1024,
+            response_send_timeout_seconds=0.25,
             default_timeout_seconds=10.0,
             max_timeout_seconds=20.0,
             terminate_grace_seconds=0.2,
@@ -1117,3 +1118,90 @@ async def test_send_guard_retrieves_completed_send_exception_on_cancellation():
         "never retrieved" in str(context.get("message", ""))
         for context in errors
     )
+
+
+def _decode_chunked_body(data: bytes) -> bytes:
+    output = bytearray()
+    position = 0
+    while True:
+        end = data.find(b"\r\n", position)
+        assert end != -1, "incomplete chunk header"
+        size = int(data[position:end].split(b";", 1)[0], 16)
+        position = end + 2
+        if size == 0:
+            return bytes(output)
+        output.extend(data[position : position + size])
+        position += size
+        assert data[position : position + 2] == b"\r\n", "invalid chunk"
+        position += 2
+
+
+@pytest.mark.asyncio
+async def test_slow_progressing_reader_pausing_over_one_second_completes(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(
+            tmp_path,
+            max_concurrency=1,
+            max_output_bytes=8 * 1024 * 1024,
+            default_timeout_seconds=10.0,
+            max_timeout_seconds=20.0,
+            terminate_grace_seconds=0.2,
+            cleanup_verify_timeout_seconds=1.0,
+        )
+    )
+    sock = None
+    try:
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.setblocking(False)
+        await loop.sock_connect(sock, (parsed.hostname or "127.0.0.1", port))
+        await loop.sock_sendall(
+            sock,
+            _raw_exec_request(
+                port,
+                {"command": "head -c 4000000 /dev/zero | tr '\\0' a"},
+            ),
+        )
+        received = bytearray()
+        deadline = loop.time() + 5
+        while b"\r\n\r\n" not in received and loop.time() < deadline:
+            chunk = await asyncio.wait_for(loop.sock_recv(sock, 4096), timeout=2)
+            if not chunk:
+                break
+            received.extend(chunk)
+        assert b"\r\n\r\n" in received
+        await asyncio.sleep(1.5)
+
+        async def drain():
+            while True:
+                chunk = await loop.sock_recv(sock, 65536)
+                if not chunk:
+                    return
+                received.extend(chunk)
+
+        await asyncio.wait_for(drain(), timeout=10)
+        header, raw_body = bytes(received).split(b"\r\n\r\n", 1)
+        assert header.startswith(b"HTTP/1.1 200")
+        if b"transfer-encoding: chunked" in header.lower():
+            body = _decode_chunked_body(raw_body)
+        else:
+            body = raw_body
+        events = [json.loads(line) for line in body.splitlines() if line]
+        assert events[0] == {"type": "started"}
+        output = "".join(
+            event["data"] for event in events if event.get("type") == "output"
+        )
+        assert len(output) == 4_000_000
+        assert output[:1024] == "a" * 1024
+        assert [event for event in events if event.get("type") in {"exit", "error"}] == [
+            {"type": "exit", "exit_code": 0}
+        ]
+    finally:
+        if sock is not None:
+            sock.close()
+        await running.stop()

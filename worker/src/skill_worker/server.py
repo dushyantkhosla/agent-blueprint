@@ -157,7 +157,6 @@ def _contains_send_aborted(exc: BaseException) -> bool:
 class CommandStreamingResponse(StreamingResponse):
     """Streaming NDJSON response that owns a concurrency slot until cleanup."""
 
-    RESPONSE_SEND_TIMEOUT_SECONDS = 1.0
     SHUTDOWN_SEND_GRACE_SECONDS = 1.0
 
     def __init__(
@@ -166,12 +165,14 @@ class CommandStreamingResponse(StreamingResponse):
         lease: SlotLease,
         *,
         stop_event: asyncio.Event | None = None,
+        response_send_timeout_seconds: float = 30.0,
         on_close: Callable[[], Any] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(content, **kwargs)
         self._lease = lease
         self._stop_event = stop_event
+        self._response_send_timeout_seconds = response_send_timeout_seconds
         self._on_close = on_close
 
     async def _abort_send(self, send_task: asyncio.Task[None]) -> None:
@@ -194,7 +195,7 @@ class CommandStreamingResponse(StreamingResponse):
                 try:
                     await asyncio.wait_for(
                         asyncio.shield(send_task),
-                        timeout=self.RESPONSE_SEND_TIMEOUT_SECONDS,
+                        timeout=self._response_send_timeout_seconds,
                     )
                     return
                 except asyncio.TimeoutError:
@@ -202,7 +203,7 @@ class CommandStreamingResponse(StreamingResponse):
                     raise _SendAborted()
             done, _ = await asyncio.wait(
                 {send_task, stop_task},
-                timeout=self.RESPONSE_SEND_TIMEOUT_SECONDS,
+                timeout=self._response_send_timeout_seconds,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if send_task in done:
@@ -1012,6 +1013,7 @@ def create_app(
                     pump.stream(),
                     lease,
                     stop_event=runtime.stop_event,
+                    response_send_timeout_seconds=config.response_send_timeout_seconds,
                     on_close=pump.aclose,
                     media_type="application/x-ndjson",
                 )

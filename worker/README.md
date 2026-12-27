@@ -350,10 +350,15 @@ container.
   grace use the variables documented by the worker contract
   (`WORKER_DEFAULT_TIMEOUT_SECONDS`, `WORKER_MAX_TIMEOUT_SECONDS`,
   `WORKER_MAX_CONCURRENCY`, `WORKER_QUEUE_TIMEOUT_SECONDS`,
-  `WORKER_MAX_OUTPUT_BYTES`, `WORKER_HEARTBEAT_SECONDS`,
-  `WORKER_TERMINATE_GRACE_SECONDS`, `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS`,
-  `WORKER_WORKSPACE_ROOT`, `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`,
-  `WORKER_PORT`). `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
+  `WORKER_MAX_OUTPUT_BYTES`, `WORKER_RESPONSE_SEND_TIMEOUT_SECONDS`,
+  `WORKER_HEARTBEAT_SECONDS`, `WORKER_TERMINATE_GRACE_SECONDS`,
+  `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS`, `WORKER_WORKSPACE_ROOT`,
+  `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`, `WORKER_PORT`).
+  `WORKER_RESPONSE_SEND_TIMEOUT_SECONDS` (default `30`, positive finite
+  seconds) bounds how long a single streamed HTTP response send may remain
+  blocked by a stalled reader before the response is abandoned and its
+  concurrency slot/output buffer are released; shutdown uses a separate short
+  send grace. `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
   supervisor or runner waits for `/proc` verification after SIGKILL before
   fencing and declaring cleanup unverified.
 - Firewall lease gating (`WORKER_FIREWALL_LEASE_PATH` default

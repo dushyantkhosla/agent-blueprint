@@ -126,6 +126,7 @@ class WorkerConfig:
     max_concurrency: int = 1
     queue_timeout_seconds: float = 5.0
     max_output_bytes: int = 16 * 1024 * 1024
+    response_send_timeout_seconds: float = 30.0
     heartbeat_seconds: float = 10.0
     terminate_grace_seconds: float = 2.0
     cleanup_verify_timeout_seconds: float = 5.0
@@ -179,6 +180,9 @@ class WorkerConfig:
             self.max_output_bytes, bool
         ) or self.max_output_bytes < 1:
             raise ConfigError("max output bytes must be an integer >= 1")
+        _require_positive(
+            "response_send_timeout_seconds", self.response_send_timeout_seconds
+        )
         _require_positive("heartbeat_seconds", self.heartbeat_seconds)
         _require_non_negative("terminate_grace_seconds", self.terminate_grace_seconds)
         _require_positive(
@@ -343,6 +347,11 @@ def config_from_env(env: Mapping[str, str] | None = None) -> WorkerConfig:
             16 * 1024 * 1024,
             minimum=1,
         ),
+        response_send_timeout_seconds=_read_float(
+            source,
+            "WORKER_RESPONSE_SEND_TIMEOUT_SECONDS",
+            30.0,
+        ),
         heartbeat_seconds=_read_float(
             source, "WORKER_HEARTBEAT_SECONDS", 10.0
         ),
@@ -431,6 +440,9 @@ def control_env_from_config(config: WorkerConfig) -> dict[str, str]:
         "WORKER_MAX_CONCURRENCY": str(config.max_concurrency),
         "WORKER_QUEUE_TIMEOUT_SECONDS": _float_text(config.queue_timeout_seconds),
         "WORKER_MAX_OUTPUT_BYTES": str(config.max_output_bytes),
+        "WORKER_RESPONSE_SEND_TIMEOUT_SECONDS": _float_text(
+            config.response_send_timeout_seconds
+        ),
         "WORKER_HEARTBEAT_SECONDS": _float_text(config.heartbeat_seconds),
         "WORKER_TERMINATE_GRACE_SECONDS": _float_text(
             config.terminate_grace_seconds

@@ -69,6 +69,7 @@ describe('Chat turn selector', () => {
     assert.match(source, /model: \{ provider: chosenModel\.provider, id: chosenModel\.id \}/);
     assert.match(source, /sending \|\| busy/);
     assert.ok(!source.includes('queueMode'));
+    assert.ok(!source.includes('?? chatModels[0]'));
   });
 });
 

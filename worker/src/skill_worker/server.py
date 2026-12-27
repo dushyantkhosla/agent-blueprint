@@ -107,6 +107,29 @@ class SlotLease:
             self._semaphore.release()
 
 
+class _CloseOnceIterator:
+    """Async iterator wrapper that closes its source at most once."""
+
+    def __init__(self, inner: AsyncIterator[dict[str, Any]]) -> None:
+        self._inner = inner
+        self._closed = False
+
+    def __aiter__(self) -> "_CloseOnceIterator":
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        return await self._inner.__anext__()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._inner, "aclose", None)
+        if close is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await close()
+
+
 class CommandStreamingResponse(StreamingResponse):
     """Streaming NDJSON response that owns a concurrency slot until cleanup."""
 
@@ -114,10 +137,13 @@ class CommandStreamingResponse(StreamingResponse):
         self,
         content: AsyncIterator[bytes],
         lease: SlotLease,
+        *,
+        on_close: Callable[[], Any] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(content, **kwargs)
         self._lease = lease
+        self._on_close = on_close
 
     async def __call__(self, scope, receive, send) -> None:
         try:
@@ -126,10 +152,15 @@ class CommandStreamingResponse(StreamingResponse):
             try:
                 close = getattr(self.body_iterator, "aclose", None)
                 if close is not None:
-                    with suppress(Exception):
+                    with suppress(asyncio.CancelledError, Exception):
                         await close()
             finally:
-                self._lease.release()
+                try:
+                    if self._on_close is not None:
+                        with suppress(asyncio.CancelledError, Exception):
+                            await self._on_close()
+                finally:
+                    self._lease.release()
 
 
 async def stream_command_response(
@@ -679,49 +710,63 @@ def create_app(
             )
 
         control = CommandControl()
-        events: AsyncIterator[dict[str, Any]] | None = runtime.runner.execute(
-            exec_request, control=control
-        )
-        first_event: dict[str, Any] | None = None
-        prefetch_error = False
+        events: _CloseOnceIterator | None = None
+        lease_owned = True
         try:
-            first_event = await anext(events)
-        except StopAsyncIteration:
-            first_event = None
-        except Exception:
-            prefetch_error = True
-            with suppress(Exception):
-                await events.aclose()
-            events = None
-        if (
-            not prefetch_error
-            and first_event is not None
-            and first_event.get("type") == "error"
-            and first_event.get("code") in {"fenced", "shutting_down"}
-        ):
-            if events is not None:
-                with suppress(Exception):
-                    await events.aclose()
-            lease.release()
-            code = str(first_event.get("code"))
-            message = first_event.get("message")
-            return error_response(
-                503,
-                code,
-                message if isinstance(message, str) and message else code,
+            events = _CloseOnceIterator(
+                runtime.runner.execute(exec_request, control=control)
             )
+            first_event: dict[str, Any] | None = None
+            prefetch_error = False
+            try:
+                first_event = await anext(events)
+            except StopAsyncIteration:
+                first_event = None
+            except asyncio.CancelledError:
+                await events.aclose()
+                raise
+            except Exception:
+                prefetch_error = True
+                await events.aclose()
+                events = None
+            if (
+                not prefetch_error
+                and first_event is not None
+                and first_event.get("type") == "error"
+                and first_event.get("code") in {"fenced", "shutting_down"}
+            ):
+                if events is not None:
+                    await events.aclose()
+                lease.release()
+                lease_owned = False
+                code = str(first_event.get("code"))
+                message = first_event.get("message")
+                return error_response(
+                    503,
+                    code,
+                    message if isinstance(message, str) and message else code,
+                )
 
-        return CommandStreamingResponse(
-            stream_command_response(
-                config,
-                events=events,
-                first_event=first_event,
-                prefetch_error=prefetch_error,
-                control=control,
-            ),
-            lease,
-            media_type="application/x-ndjson",
-        )
+            response = CommandStreamingResponse(
+                stream_command_response(
+                    config,
+                    events=events,
+                    first_event=first_event,
+                    prefetch_error=prefetch_error,
+                    control=control,
+                ),
+                lease,
+                on_close=events.aclose if events is not None else None,
+                media_type="application/x-ndjson",
+            )
+            lease_owned = False
+            return response
+        except BaseException:
+            if events is not None:
+                await events.aclose()
+            if lease_owned:
+                lease.release()
+            raise
 
     return app
 

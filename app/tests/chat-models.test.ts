@@ -9,7 +9,6 @@ describe('chat model selection', () => {
     const authenticated = Object.create(models);
     authenticated.checkAuth = async () => ({ source: 'test', type: 'api_key' });
     const choices = await listChatModels(authenticated);
-    assert.equal(choices.length, 9);
     for (const [provider, ids] of Object.entries(CHAT_MODELS)) {
       for (const id of ids) assert.ok(choices.some((model) => model.provider === provider && model.id === id));
     }
@@ -24,6 +23,49 @@ describe('chat model selection', () => {
     const choices = await listChatModels(authenticated);
     assert.equal(choices.length, 4);
     assert.ok(choices.every((model) => model.provider === 'openrouter'));
+  });
+
+  it('exposes every supported authenticated provider and its default or catalog models', async () => {
+    const { models } = createAgentModels({});
+    const authenticated = Object.create(models);
+    authenticated.checkAuth = async () => ({ source: 'test', type: 'api_key' });
+    const choices = await listChatModels(authenticated);
+    for (const [provider, id] of [
+      ['openai', 'gpt-4o-mini'],
+      ['openai', 'gpt-5'],
+      ['anthropic', 'claude-sonnet-4-5'],
+      ['anthropic', 'claude-sonnet-4-6'],
+      ['deepseek', 'deepseek-chat'],
+      ['deepseek', 'deepseek-flash'],
+      ['opencode-go', 'deepseek-v4.1-flash'],
+      ['openrouter', 'tencent/hy4.1-flash']
+    ]) {
+      assert.ok(choices.some((model) => model.provider === provider && model.id === id), `${provider}/${id}`);
+    }
+    assert.ok(choices.some((model) => model.provider === 'opencode-go' && model.providerName === 'OpenCode Go'));
+    assert.ok(choices.some((model) => model.provider === 'openai' && model.providerName === 'OpenAI'));
+  });
+
+  it('preserves the configured current model even when it is outside the curated catalog', async () => {
+    const { models } = createAgentModels({});
+    const authenticated = Object.create(models);
+    authenticated.checkAuth = async () => ({ source: 'test', type: 'api_key' });
+    const choices = await listChatModels(authenticated, {
+      modelProvider: 'openai',
+      modelId: 'my-custom-model',
+      activeProvider: 'openai'
+    });
+    assert.ok(choices.some((model) => model.provider === 'openai' && model.id === 'my-custom-model'));
+
+    const openaiOnly = Object.create(models);
+    openaiOnly.checkAuth = async (provider: string) => provider === 'openai' ? { source: 'test', type: 'api_key' } : undefined;
+    const choicesForProvider = await listChatModels(openaiOnly, {
+      modelProvider: 'openai',
+      modelId: 'gpt-4o-mini',
+      activeProvider: 'openai'
+    });
+    assert.ok(choicesForProvider.length > 0);
+    assert.ok(choicesForProvider.every((model) => model.provider === 'openai'));
   });
 
   it('adds OpenRouter routing preferences after an existing payload transform', async () => {

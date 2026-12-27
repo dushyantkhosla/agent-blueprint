@@ -6,5 +6,5 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async () => {
   const runtime = await getRuntime();
-  return json({ models: await listChatModels(runtime.models), defaultModel: resolveActiveModel(runtime) });
+  return json({ models: await listChatModels(runtime.models, runtime), defaultModel: resolveActiveModel(runtime) });
 };

@@ -22,7 +22,6 @@ from skill_worker.protocol import (
     MAX_OUTPUT_CHUNK_BYTES,
     encode_event,
     output_event_lines,
-    take_utf8_prefix,
 )
 
 CANCEL_ERROR_CODES = {
@@ -52,9 +51,6 @@ class CommandSupervisor:
         self._stdin_buffer = bytearray(initial_stdin_bytes)
         self._stdin_eof = False
         self._broken_pipe = False
-        self._emitted_output_bytes = 0
-        self._max_output_bytes = int(request["max_output_bytes"])
-        self._output_limited = False
 
         self._grace_seconds = float(request["grace_seconds"])
         self._verify_timeout_seconds = float(request["verify_timeout_seconds"])
@@ -83,20 +79,11 @@ class CommandSupervisor:
         return True
 
     async def _emit_output_text(self, text: str) -> None:
-        if not text or self._output_limited or self._broken_pipe:
+        # Output limits are enforced only after credential/token redaction by
+        # the runner/server. Truncating raw bytes here could emit a prefix of
+        # a secret that the redactors can no longer recognize.
+        if not text or self._broken_pipe:
             return
-        encoded_size = len(text.encode("utf-8"))
-        remaining = self._max_output_bytes - self._emitted_output_bytes
-        if encoded_size > remaining:
-            prefix = take_utf8_prefix(text, remaining)
-            if prefix:
-                self._emitted_output_bytes += len(prefix.encode("utf-8"))
-                for line in output_event_lines(prefix):
-                    await self._emit_encoded_line(line)
-            self._output_limited = True
-            self.request_cancel("output_limit")
-            return
-        self._emitted_output_bytes += encoded_size
         for line in output_event_lines(text):
             await self._emit_encoded_line(line)
 
@@ -140,21 +127,25 @@ class CommandSupervisor:
                     reason = "cancelled"
                 self.request_cancel(reason)
 
+    def _drain_stdin(self) -> None:
+        while not self._stdin_eof:
+            try:
+                chunk = os.read(0, 4096)
+            except BlockingIOError:
+                return
+            except OSError:
+                self._stop_stdin_reader()
+                self.request_cancel("shutdown")
+                return
+            if not chunk:
+                self._stop_stdin_reader()
+                self.request_cancel("shutdown")
+                return
+            self._stdin_buffer.extend(chunk)
+            self._consume_control_lines()
+
     def _on_stdin_readable(self) -> None:
-        try:
-            chunk = os.read(0, 4096)
-        except BlockingIOError:
-            return
-        except OSError:
-            self._stop_stdin_reader()
-            self.request_cancel("shutdown")
-            return
-        if not chunk:
-            self._stop_stdin_reader()
-            self.request_cancel("shutdown")
-            return
-        self._stdin_buffer.extend(chunk)
-        self._consume_control_lines()
+        self._drain_stdin()
 
     def _consume_buffered_control(self) -> None:
         self._consume_control_lines()
@@ -167,10 +158,10 @@ class CommandSupervisor:
                 chunk = await self.proc.stdout.read(MAX_OUTPUT_CHUNK_BYTES)
                 if not chunk:
                     tail = decoder.decode(b"", final=True)
-                    if tail and not self._output_limited:
+                    if tail:
                         await self._emit_output_text(tail)
                     return
-                if self._output_limited or self._broken_pipe:
+                if self._broken_pipe:
                     continue
                 text = decoder.decode(chunk, final=False)
                 if text:
@@ -240,14 +231,22 @@ class CommandSupervisor:
     async def run(self) -> int:
         loop = asyncio.get_running_loop()
         self._loop = loop
-        self._consume_buffered_control()
         os.set_blocking(0, False)
+        self._consume_buffered_control()
+        self._drain_stdin()
+        if self._cancel_reason is not None:
+            await self._emit_cancel_error(self._cancel_reason)
+            return 0
         loop.add_reader(0, self._on_stdin_readable)
         for signum in (signal.SIGTERM, signal.SIGINT):
             with suppress(NotImplementedError):
                 loop.add_signal_handler(signum, self.request_cancel, "shutdown")
 
         try:
+            self._drain_stdin()
+            if self._cancel_reason is not None:
+                await self._emit_cancel_error(self._cancel_reason)
+                return 0
             try:
                 self.proc = await asyncio.create_subprocess_exec(
                     "/bin/bash",
@@ -274,6 +273,21 @@ class CommandSupervisor:
 
             self.shell_pid = self.proc.pid
             self.shell_wait_task = asyncio.create_task(self.proc.wait())
+            # Cancellation can arrive while the subprocess is being spawned.
+            self._drain_stdin()
+            if self._cancel_reason is not None:
+                verified = await self._cleanup_tree()
+                if not verified:
+                    await self.emit(
+                        {
+                            "type": "error",
+                            "code": "cleanup_failed",
+                            "message": "failed to verify command cleanup",
+                        }
+                    )
+                    return 3
+                await self._emit_cancel_error(self._cancel_reason)
+                return 0
             await self.emit({"type": "started"})
             self.output_task = asyncio.create_task(self._pump_output())
             self.timeout_task = asyncio.create_task(self._timeout_loop())

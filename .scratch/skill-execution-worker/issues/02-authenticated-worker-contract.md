@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Missing or empty worker token prevents listening; incorrect or absent bearer authentication fails before execution without exposing secrets.
-- [ ] Requests enforce the spec's JSON, field, size, timeout and cwd restrictions, including symlink escapes, and reject invalid requests before spawning.
-- [ ] Accepted commands emit the specified NDJSON started, combined output, heartbeat and exactly one terminal event with the specified chunk and line limits; nonzero exit is reported as an exit event.
-- [ ] Configurable concurrency and queue timeout produce isolated streams and a definitely-not-started busy response; timeout and hard output cap produce their distinct errors.
-- [ ] HTTP-boundary tests cover validation, streaming, errors, concurrency and health using real subprocesses where appropriate; no incomplete worker is exposed for real skill execution.
+- [x] Missing or empty worker token prevents listening; incorrect or absent bearer authentication fails before execution without exposing secrets.
+- [x] Requests enforce the spec's JSON, field, size, timeout and cwd restrictions, including symlink escapes, and reject invalid requests before spawning.
+- [x] Accepted commands emit the specified NDJSON started, combined output, heartbeat and exactly one terminal event with the specified chunk and line limits; nonzero exit is reported as an exit event.
+- [x] Configurable concurrency and queue timeout produce isolated streams and a definitely-not-started busy response; timeout and hard output cap produce their distinct errors.
+- [x] HTTP-boundary tests cover validation, streaming, errors, concurrency and health using real subprocesses where appropriate; no incomplete worker is exposed for real skill execution.

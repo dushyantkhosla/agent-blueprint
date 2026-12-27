@@ -111,10 +111,16 @@ async def start_worker(
 
 
 def make_config(tmp_path: Path, **overrides: Any) -> WorkerConfig:
+    workspace_root = Path(overrides.get("workspace_root", tmp_path))
+    home_dir = Path(overrides.get("home_dir", tmp_path / "home"))
+    if workspace_root.is_dir():
+        (workspace_root / "artifacts").mkdir(exist_ok=True)
+    if workspace_root == tmp_path:
+        home_dir.mkdir(exist_ok=True)
     defaults: dict[str, Any] = {
         "auth_token": TOKEN,
-        "workspace_root": tmp_path,
-        "home_dir": tmp_path / "home",
+        "workspace_root": workspace_root,
+        "home_dir": home_dir,
         "default_timeout_seconds": 5.0,
         "max_timeout_seconds": 10.0,
         "max_concurrency": 1,

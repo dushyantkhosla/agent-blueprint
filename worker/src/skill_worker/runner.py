@@ -28,6 +28,7 @@ from skill_worker.process_tree import (
 )
 from skill_worker.protocol import MAX_OUTPUT_CHUNK_BYTES, split_output_chunks
 from skill_worker.redaction import StreamRedactor
+from skill_worker.workspace import check_writable_workspace
 
 SUPERVISOR_LINE_LIMIT = 256 * 1024
 
@@ -107,6 +108,8 @@ class CommandRunner:
         self.sessions: dict[str, Session] = {}
         self.fenced = False
         self.shutting_down = False
+        self.workspace_writable = True
+        self.workspace_errors: list[str] = []
         self._fence_task: asyncio.Task[None] | None = None
         self._last_fence_verified: bool | None = None
         self._shutdown_task: asyncio.Task[None] | None = None
@@ -148,7 +151,21 @@ class CommandRunner:
         )
 
     async def run(self) -> int:
-        await self.send({"type": "ready"})
+        self.workspace_errors = check_writable_workspace(
+            self.config.workspace_root, self.config.home_dir
+        )
+        self.workspace_writable = not self.workspace_errors
+        if not self.workspace_writable:
+            _safe_error(
+                "workspace is not writable: " + ", ".join(self.workspace_errors)
+            )
+        await self.send(
+            {
+                "type": "ready",
+                "workspace_writable": self.workspace_writable,
+                "workspace_errors": self.workspace_errors,
+            }
+        )
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             with suppress(NotImplementedError):
@@ -247,6 +264,16 @@ class CommandRunner:
             code = "shutting_down" if self.shutting_down else "fenced"
             await self.send(
                 {"id": command_id, "type": "error", "code": code, "message": code}
+            )
+            return
+        if not self.workspace_writable:
+            await self.send(
+                {
+                    "id": command_id,
+                    "type": "error",
+                    "code": "spawn_failed",
+                    "message": "worker workspace is not writable",
+                }
             )
             return
         if command_id in self.sessions:

@@ -344,12 +344,15 @@ def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp
     port = sock.getsockname()[1]
     sock.close()
     worker_dir = Path(__file__).resolve().parents[1]
+    (tmp_path / "home").mkdir()
+    (tmp_path / "artifacts").mkdir()
     env = os.environ.copy()
     env["PYTHONPATH"] = str(worker_dir / "src")
     env["WORKER_HOST"] = "127.0.0.1"
     env["WORKER_PORT"] = str(port)
     env["WORKER_AUTH_TOKEN"] = TOKEN
     env["WORKER_WORKSPACE_ROOT"] = str(tmp_path)
+    env["WORKER_HOME_DIR"] = str(tmp_path / "home")
     process = subprocess.Popen(
         [sys.executable, "-m", "skill_worker.server"],
         cwd=worker_dir,

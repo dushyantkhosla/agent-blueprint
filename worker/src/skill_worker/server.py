@@ -209,6 +209,10 @@ class WorkerRuntime:
                 with suppress(Exception):
                     self.on_fatal(code)
 
+    @property
+    def workspace_writable(self) -> bool:
+        return self.runner.workspace_writable
+
     def _runner_disconnected(self) -> None:
         if self.shutting_down:
             return
@@ -383,6 +387,7 @@ def create_app(
             not runtime.fenced
             and not runtime.shutting_down
             and runtime.runner.ready
+            and runtime.workspace_writable
             and healthy
         )
         if ready:
@@ -399,6 +404,10 @@ def create_app(
             return error_response(503, "shutting_down", "worker is shutting down")
         if runtime.fenced:
             return error_response(503, "fenced", "worker is fenced")
+        if not runtime.workspace_writable:
+            return error_response(
+                503, "not_ready", "worker workspace is not writable"
+            )
 
         try:
             raw_body = await _read_limited_body(request)
@@ -416,6 +425,11 @@ def create_app(
         if runtime.fenced:
             lease.release()
             return error_response(503, "fenced", "worker is fenced")
+        if not runtime.workspace_writable:
+            lease.release()
+            return error_response(
+                503, "not_ready", "worker workspace is not writable"
+            )
 
         return CommandStreamingResponse(
             stream_command_response(exec_request, config, runtime.runner),

@@ -495,6 +495,8 @@ async def test_control_server_loss_still_cleans_command_tree(tmp_path):
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "artifacts").mkdir()
     env = os.environ.copy()
     env["PYTHONPATH"] = str(worker_dir / "src")
     env["WORKER_HOST"] = "127.0.0.1"
@@ -571,6 +573,8 @@ async def test_entrypoint_sigterm_cleans_active_tree_and_exits_cleanly(tmp_path)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "artifacts").mkdir()
     env = os.environ.copy()
     env["PYTHONPATH"] = str(worker_dir / "src")
     env["WORKER_HOST"] = "127.0.0.1"

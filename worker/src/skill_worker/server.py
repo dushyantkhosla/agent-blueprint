@@ -8,7 +8,7 @@ import sys
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -25,14 +25,14 @@ from skill_worker.hardening import (
     disable_core_dumps_and_tracing,
     enable_no_new_privs,
 )
-from skill_worker.ipc import RunnerClient
+from skill_worker.ipc import CommandControl, RunnerClient
 from skill_worker.lease import check_lease
 from skill_worker.protocol import (
     MAX_BODY_BYTES,
-    ExecRequest,
     RequestError,
     encode_event,
     output_event_lines,
+    take_utf8_prefix,
     validate_exec_payload,
 )
 from skill_worker.redaction import StreamRedactor
@@ -133,44 +133,96 @@ class CommandStreamingResponse(StreamingResponse):
 
 
 async def stream_command_response(
-    exec_request: ExecRequest,
     config: WorkerConfig,
-    runner: RunnerClient,
+    *,
+    events: AsyncIterator[dict[str, Any]] | None,
+    first_event: dict[str, Any] | None,
+    prefetch_error: bool,
+    control: CommandControl,
 ) -> AsyncIterator[bytes]:
     token_redactor = StreamRedactor([config.auth_token])
+    output_bytes = 0
+    output_limited = False
     terminal_sent = False
-    events = runner.execute(exec_request)
+
+    async def emit_text(text: str) -> list[bytes]:
+        nonlocal output_bytes, output_limited
+        if not text or output_limited:
+            return []
+        encoded_size = len(text.encode("utf-8"))
+        remaining = config.max_output_bytes - output_bytes
+        if encoded_size <= remaining:
+            output_bytes += encoded_size
+            return output_event_lines(text)
+        prefix = take_utf8_prefix(text, remaining)
+        output_bytes += len(prefix.encode("utf-8"))
+        output_limited = True
+        await control.cancel("output_limit")
+        return output_event_lines(prefix) if prefix else []
+
+    async def handle_event(event: dict[str, Any]) -> list[bytes]:
+        nonlocal terminal_sent
+        event_type = event.get("type")
+        if event_type == "output":
+            data = event.get("data")
+            if not isinstance(data, str) or output_limited:
+                return []
+            return await emit_text(token_redactor.feed(data))
+        if event_type in {"exit", "error"}:
+            lines: list[bytes] = []
+            if output_limited:
+                token_redactor.flush()
+            else:
+                lines.extend(await emit_text(token_redactor.flush()))
+            terminal_event = event
+            if output_limited and not (
+                event_type == "error" and event.get("code") == "cleanup_failed"
+            ):
+                terminal_event = {
+                    "type": "error",
+                    "code": "output_limit",
+                    "message": "command output exceeded limit",
+                }
+            lines.append(encode_event(terminal_event))
+            terminal_sent = True
+            return lines
+        if event_type in {"started", "heartbeat"}:
+            return [encode_event(event)]
+        return []
+
     try:
-        async for event in events:
-            event_type = event.get("type")
-            if event_type == "output":
-                data = event.get("data")
-                if not isinstance(data, str):
-                    continue
-                redacted = token_redactor.feed(data)
-                for line in output_event_lines(redacted):
-                    yield line
-                continue
-            if event_type in {"exit", "error"}:
-                tail = token_redactor.flush()
-                for line in output_event_lines(tail):
-                    yield line
-                terminal_sent = True
-                yield encode_event(event)
+        if prefetch_error:
+            terminal_sent = True
+            yield encode_event(
+                {
+                    "type": "error",
+                    "code": "internal_error",
+                    "message": "internal worker error",
+                }
+            )
+            return
+        if first_event is not None:
+            for line in await handle_event(first_event):
+                yield line
+            if terminal_sent:
                 return
-            if event_type in {"started", "heartbeat"}:
-                yield encode_event(event)
-                continue
+        if events is not None:
+            async for raw_event in events:
+                if not isinstance(raw_event, dict):
+                    continue
+                for line in await handle_event(raw_event):
+                    yield line
+                if terminal_sent:
+                    return
         # Stream ended without a terminal event: the runner/connection was
         # lost, so the caller must treat the outcome as uncertain. Do not
         # synthesize a terminal event and do not leak a partially buffered
         # secret prefix.
-        if not terminal_sent:
-            return
     except asyncio.CancelledError:
         raise
     except Exception:
         if not terminal_sent:
+            terminal_sent = True
             yield encode_event(
                 {
                     "type": "error",
@@ -179,8 +231,9 @@ async def stream_command_response(
                 }
             )
     finally:
-        with suppress(Exception):
-            await events.aclose()
+        if events is not None:
+            with suppress(Exception):
+                await events.aclose()
 
 
 class WorkerRuntime:
@@ -625,8 +678,47 @@ def create_app(
                 503, "not_ready", "worker workspace is not writable"
             )
 
+        control = CommandControl()
+        events: AsyncIterator[dict[str, Any]] | None = runtime.runner.execute(
+            exec_request, control=control
+        )
+        first_event: dict[str, Any] | None = None
+        prefetch_error = False
+        try:
+            first_event = await anext(events)
+        except StopAsyncIteration:
+            first_event = None
+        except Exception:
+            prefetch_error = True
+            with suppress(Exception):
+                await events.aclose()
+            events = None
+        if (
+            not prefetch_error
+            and first_event is not None
+            and first_event.get("type") == "error"
+            and first_event.get("code") in {"fenced", "shutting_down"}
+        ):
+            if events is not None:
+                with suppress(Exception):
+                    await events.aclose()
+            lease.release()
+            code = str(first_event.get("code"))
+            message = first_event.get("message")
+            return error_response(
+                503,
+                code,
+                message if isinstance(message, str) and message else code,
+            )
+
         return CommandStreamingResponse(
-            stream_command_response(exec_request, config, runtime.runner),
+            stream_command_response(
+                config,
+                events=events,
+                first_event=first_event,
+                prefetch_error=prefetch_error,
+                control=control,
+            ),
             lease,
             media_type="application/x-ndjson",
         )

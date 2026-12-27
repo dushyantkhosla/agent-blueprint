@@ -131,7 +131,9 @@ volumes, `worker-dev-control`/`worker-dev-egress` networks, loopback-only contro
 `127.0.0.1:${WORKER_DEV_PORT:-8002}`, and dev-only token/credentials. `pnpm dev` requires a
 non-empty `WORKER_DEV_AUTH_TOKEN` in root `.env` distinct from both `PWA_AUTH_TOKEN` and
 `WORKER_AUTH_TOKEN`; it fails closed with a clear message rather than reusing production
-credentials. Optional `WORKER_DEV_CREDENTIALS` is a JSON object for dev worker-scoped
+credentials. It does not require the production `WORKER_AUTH_TOKEN` to be set: compose
+interpolation of unselected production services uses a dev-only placeholder scoped to that
+compose call, and no production service is selected or started. Optional `WORKER_DEV_CREDENTIALS` is a JSON object for dev worker-scoped
 credentials. The host dev agent receives `WORKER_URL=http://127.0.0.1:<dev port>` and the dev
 token (the dev credentials stay in `worker-dev`), so it never calls the production worker or
 shares its data. The dev firewall keeps the same fail-closed rules/lease checks as production,

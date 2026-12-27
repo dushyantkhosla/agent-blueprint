@@ -13,6 +13,40 @@ MAX_IPC_LINE_BYTES = 256 * 1024
 DISCONNECTED_EVENT = object()
 
 
+class CommandControl:
+    """Handle the server can use to cancel one active runner command."""
+
+    def __init__(self) -> None:
+        self._runner: RunnerClient | None = None
+        self._command_id: str | None = None
+        self._terminal = False
+
+    def _bind(self, runner: RunnerClient, command_id: str) -> None:
+        self._runner = runner
+        self._command_id = command_id
+        self._terminal = False
+
+    def _mark_terminal(self) -> None:
+        self._terminal = True
+
+    def _detach(self) -> None:
+        self._terminal = True
+        self._runner = None
+        self._command_id = None
+
+    async def cancel(self, reason: str = "cancelled") -> None:
+        if (
+            self._terminal
+            or self._runner is None
+            or self._command_id is None
+        ):
+            return
+        with suppress(Exception):
+            await self._runner._send_frame(
+                {"type": "cancel", "id": self._command_id, "reason": reason}
+            )
+
+
 class RunnerClient:
     """Control-server side of the anonymous runner socketpair IPC."""
 
@@ -167,7 +201,12 @@ class RunnerClient:
                 with suppress(Exception):
                     self._on_disconnected()
 
-    async def execute(self, request: ExecRequest) -> AsyncIterator[dict[str, Any]]:
+    async def execute(
+        self,
+        request: ExecRequest,
+        *,
+        control: CommandControl | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
         if not self.connected:
             yield {
                 "type": "error",
@@ -178,6 +217,8 @@ class RunnerClient:
         command_id = uuid.uuid4().hex
         queue: asyncio.Queue[Any] = asyncio.Queue()
         self._pending[command_id] = queue
+        if control is not None:
+            control._bind(self, command_id)
         terminal = False
         try:
             try:
@@ -191,6 +232,8 @@ class RunnerClient:
                     }
                 )
             except Exception:
+                if control is not None:
+                    control._mark_terminal()
                 yield {
                     "type": "error",
                     "code": "spawn_failed",
@@ -208,11 +251,15 @@ class RunnerClient:
                 event_type = event.get("type")
                 if event_type in {"exit", "error"}:
                     terminal = True
+                    if control is not None:
+                        control._mark_terminal()
                 yield event
                 if terminal:
                     return
         finally:
             self._pending.pop(command_id, None)
+            if control is not None:
+                control._detach()
             if not terminal and not self._closed:
                 with suppress(Exception):
                     await self._send_frame(

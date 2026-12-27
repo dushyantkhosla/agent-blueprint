@@ -22,6 +22,7 @@ from skill_worker.protocol import (
     MAX_OUTPUT_CHUNK_BYTES,
     encode_event,
     output_event_lines,
+    take_utf8_prefix,
 )
 
 CANCEL_ERROR_CODES = {
@@ -31,20 +32,6 @@ CANCEL_ERROR_CODES = {
     "shutdown": ("shutdown", "worker is shutting down"),
     "fence": ("cleanup_failed", "worker fenced; command was terminated"),
 }
-
-
-def _take_utf8_prefix(text: str, max_bytes: int) -> str:
-    if max_bytes <= 0:
-        return ""
-    total = 0
-    count = 0
-    for char in text:
-        size = len(char.encode("utf-8"))
-        if total + size > max_bytes:
-            break
-        total += size
-        count += 1
-    return text[:count]
 
 
 class CommandSupervisor:
@@ -101,7 +88,7 @@ class CommandSupervisor:
         encoded_size = len(text.encode("utf-8"))
         remaining = self._max_output_bytes - self._emitted_output_bytes
         if encoded_size > remaining:
-            prefix = _take_utf8_prefix(text, remaining)
+            prefix = take_utf8_prefix(text, remaining)
             if prefix:
                 self._emitted_output_bytes += len(prefix.encode("utf-8"))
                 for line in output_event_lines(prefix):
@@ -134,6 +121,25 @@ class CommandSupervisor:
             with suppress(Exception):
                 self._loop.remove_reader(0)
 
+    def _consume_control_lines(self) -> None:
+        while True:
+            newline = self._stdin_buffer.find(b"\n")
+            if newline < 0:
+                break
+            raw_line = bytes(self._stdin_buffer[:newline])
+            del self._stdin_buffer[: newline + 1]
+            if not raw_line:
+                continue
+            try:
+                message = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if isinstance(message, dict) and message.get("type") == "cancel":
+                reason = message.get("reason")
+                if not isinstance(reason, str) or reason not in CANCEL_ERROR_CODES:
+                    reason = "cancelled"
+                self.request_cancel(reason)
+
     def _on_stdin_readable(self) -> None:
         try:
             chunk = os.read(0, 4096)
@@ -148,45 +154,10 @@ class CommandSupervisor:
             self.request_cancel("shutdown")
             return
         self._stdin_buffer.extend(chunk)
-        while True:
-            newline = self._stdin_buffer.find(b"\n")
-            if newline < 0:
-                break
-            raw_line = bytes(self._stdin_buffer[:newline])
-            del self._stdin_buffer[: newline + 1]
-            if not raw_line:
-                continue
-            try:
-                message = json.loads(raw_line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if isinstance(message, dict) and message.get("type") == "cancel":
-                reason = message.get("reason")
-                if not isinstance(reason, str) or reason not in CANCEL_ERROR_CODES:
-                    reason = "cancelled"
-                self.request_cancel(reason)
+        self._consume_control_lines()
 
     def _consume_buffered_control(self) -> None:
-        self._on_stdin_readable_buffer_only()
-
-    def _on_stdin_readable_buffer_only(self) -> None:
-        while True:
-            newline = self._stdin_buffer.find(b"\n")
-            if newline < 0:
-                break
-            raw_line = bytes(self._stdin_buffer[:newline])
-            del self._stdin_buffer[: newline + 1]
-            if not raw_line:
-                continue
-            try:
-                message = json.loads(raw_line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if isinstance(message, dict) and message.get("type") == "cancel":
-                reason = message.get("reason")
-                if not isinstance(reason, str) or reason not in CANCEL_ERROR_CODES:
-                    reason = "cancelled"
-                self.request_cancel(reason)
+        self._consume_control_lines()
 
     async def _pump_output(self) -> None:
         assert self.proc is not None and self.proc.stdout is not None

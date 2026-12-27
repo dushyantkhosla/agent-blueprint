@@ -218,3 +218,92 @@ async def test_overlapping_credentials_are_redacted_without_leaking_longer_suffi
         await running.stop()
 
     assert output_text(events) == "[REDACTED]\n"
+
+
+@pytest.mark.asyncio
+async def test_credential_redaction_expansion_enforces_streamed_output_cap(tmp_path):
+    cap = 15
+    running = await start_worker(
+        make_config(tmp_path, max_output_bytes=cap),
+        credentials={"SHORT_SECRET": "x"},
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": "printf 'xxx'; sleep 1"},
+            ) as response:
+                events, _ = await collect_ndjson(response)
+    finally:
+        await running.stop()
+
+    streamed = output_text(events).encode("utf-8")
+    assert 0 < len(streamed) <= cap
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": "output_limit",
+            "message": "command output exceeded limit",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_token_redaction_expansion_enforces_streamed_output_cap(tmp_path):
+    cap = 15
+    running = await start_worker(
+        make_config(tmp_path, max_output_bytes=cap, auth_token="s")
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers={"Authorization": "Bearer s"},
+                json={"command": "printf 'sss'; sleep 1"},
+            ) as response:
+                events, _ = await collect_ndjson(response)
+    finally:
+        await running.stop()
+
+    streamed = output_text(events).encode("utf-8")
+    assert 0 < len(streamed) <= cap
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": "output_limit",
+            "message": "command output exceeded limit",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_redaction_expansion_overrides_natural_exit_with_output_limit(tmp_path):
+    cap = 15
+    running = await start_worker(
+        make_config(tmp_path, max_output_bytes=cap),
+        credentials={"SHORT_SECRET": "x"},
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": "printf 'xxx'"},
+            ) as response:
+                events, _ = await collect_ndjson(response)
+    finally:
+        await running.stop()
+
+    streamed = output_text(events).encode("utf-8")
+    assert 0 < len(streamed) <= cap
+    assert terminal_events(events) == [
+        {
+            "type": "error",
+            "code": "output_limit",
+            "message": "command output exceeded limit",
+        }
+    ]

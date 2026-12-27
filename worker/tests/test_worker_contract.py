@@ -246,6 +246,7 @@ async def test_cwd_symlink_escape_is_rejected_before_spawn(
         -1,
         -0.5,
         10.001,
+        10**400,
         "5",
         True,
         None,
@@ -330,6 +331,27 @@ async def test_shutting_down_worker_rejects_new_work_and_is_not_healthy(
     assert response.json()["error"]["code"] == "shutting_down"
     assert not marker.exists()
     assert (await client.get("/healthz")).status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["fenced", "shutting_down"])
+async def test_runner_pre_start_rejection_is_a_not_started_http_error_not_ndjson(
+    worker, client: httpx.AsyncClient, tmp_path, code
+):
+    async def reject_before_start(_exec_request, control=None):
+        yield {"type": "error", "code": code, "message": code}
+
+    worker.app.state.runtime.runner.execute = reject_before_start
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": "touch runner-race-marker"},
+    )
+
+    assert response.status_code == 503
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["error"]["code"] == code
+    assert not (tmp_path / "runner-race-marker").exists()
 
 
 def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp_path):

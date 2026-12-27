@@ -502,3 +502,17 @@ some constrained Docker setups the daemon rejects
 `--security-opt no-new-privileges` at exec; the worker also enables
 no-new-privileges itself before running control, runner, and commands, which
 the tests assert via `/proc/self/status`.
+
+Limits of the opt-in container security tests:
+
+- On hosts where the Docker daemon rejects `--security-opt
+  no-new-privileges` (for example snap-confined Docker), the tests apply a
+  test-only compose override removing that option for the test run. Production
+  compose retains `no-new-privileges:true` and the tests still assert
+  `NoNewPrivs=1` from `/proc` in the worker, control, firewall, and command
+  processes, but the Docker-enforced option itself is not exercised on those
+  hosts.
+- The Docker test networks are IPv4-only. Non-loopback IPv6 blocking is
+  verified by the actual kernel `ip6tables` default-DROP/loopback-only rules
+  and a failed IPv6 connect attempt, not by sending an IPv6 packet to a live
+  peer.

@@ -79,7 +79,12 @@ if ! docker image inspect voice-gateway:local >/dev/null 2>&1 \
   BUILD_FLAG="--build"
 fi
 # shellcheck disable=SC2086 # BUILD_FLAG is either empty or "--build"
-docker compose -f docker-compose.yml -f compose.dev.yaml up -d $BUILD_FLAG \
+# Compose interpolates the merged file for unselected production services too;
+# satisfy the required production token with a dev-only placeholder when it is
+# absent so pnpm dev does not depend on production secrets. The placeholder is
+# scoped to this compose call, and no production service is selected or started.
+WORKER_AUTH_TOKEN="${WORKER_AUTH_TOKEN:-dev-compose-unused-placeholder}" \
+  docker compose -f docker-compose.yml -f compose.dev.yaml up -d $BUILD_FLAG \
   voice-gateway worker-firewall-dev worker-dev
 printf '%s' "$DEPS_HASH" > "$STAMP_FILE"
 printf '%s' "$WORKER_DEPS_HASH" > "$WORKER_STAMP_FILE"

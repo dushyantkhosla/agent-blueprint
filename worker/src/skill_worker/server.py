@@ -47,6 +47,16 @@ def error_response(status_code: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def runtime_shutdown_budget(config: WorkerConfig | RunnerConfig) -> float:
+    """Bound graceful HTTP draining by the configured cleanup/verify budget."""
+    return max(
+        2.0,
+        float(config.terminate_grace_seconds)
+        + float(config.cleanup_verify_timeout_seconds)
+        + 2.0,
+    )
+
+
 def _bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization")
     if not header:
@@ -147,6 +157,7 @@ def _contains_send_aborted(exc: BaseException) -> bool:
 class CommandStreamingResponse(StreamingResponse):
     """Streaming NDJSON response that owns a concurrency slot until cleanup."""
 
+    RESPONSE_SEND_TIMEOUT_SECONDS = 1.0
     SHUTDOWN_SEND_GRACE_SECONDS = 1.0
 
     def __init__(
@@ -163,51 +174,72 @@ class CommandStreamingResponse(StreamingResponse):
         self._stop_event = stop_event
         self._on_close = on_close
 
-    async def _send_with_shutdown_guard(self, send, message) -> None:
-        assert self._stop_event is not None
+    async def _abort_send(self, send_task: asyncio.Task[None]) -> None:
+        if not send_task.done():
+            send_task.cancel()
+        # Always await/retrieve even an already-completed task so its
+        # exception cannot be reported as "never retrieved".
+        with suppress(asyncio.CancelledError, Exception):
+            await send_task
+
+    async def _send_with_bounds(self, send, message) -> None:
         send_task = asyncio.create_task(send(message))
-        stop_task = asyncio.create_task(self._stop_event.wait())
+        stop_task = (
+            asyncio.create_task(self._stop_event.wait())
+            if self._stop_event is not None
+            else None
+        )
         try:
+            if stop_task is None:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(send_task),
+                        timeout=self.RESPONSE_SEND_TIMEOUT_SECONDS,
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    await self._abort_send(send_task)
+                    raise _SendAborted()
             done, _ = await asyncio.wait(
-                {send_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+                {send_task, stop_task},
+                timeout=self.RESPONSE_SEND_TIMEOUT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
             )
             if send_task in done:
                 await send_task
                 return
-            # Shutdown was requested while this send is pending (for example a
-            # stalled reader). Give the write a short bounded drain grace,
-            # then abandon the connection so server shutdown can finish.
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(send_task),
-                    timeout=self.SHUTDOWN_SEND_GRACE_SECONDS,
-                )
-            except asyncio.TimeoutError:
-                send_task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await send_task
-                raise _SendAborted()
+            if stop_task in done:
+                # Shutdown was requested while this send is pending (for
+                # example a stalled reader). Give the write a short bounded
+                # drain grace, then abandon the connection.
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(send_task),
+                        timeout=self.SHUTDOWN_SEND_GRACE_SECONDS,
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    await self._abort_send(send_task)
+                    raise _SendAborted()
+            # Normal (non-shutdown) stalled reader: bounded drain timeout.
+            await self._abort_send(send_task)
+            raise _SendAborted()
         except asyncio.CancelledError:
-            if not send_task.done():
-                send_task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await send_task
+            await self._abort_send(send_task)
             raise
         finally:
-            if not stop_task.done():
-                stop_task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await stop_task
+            if stop_task is not None:
+                if not stop_task.done():
+                    stop_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await stop_task
 
     async def __call__(self, scope, receive, send) -> None:
-        effective_send = send
-        if self._stop_event is not None:
-            async def guarded_send(message):
-                await self._send_with_shutdown_guard(send, message)
+        async def guarded_send(message):
+            await self._send_with_bounds(send, message)
 
-            effective_send = guarded_send
         try:
-            await super().__call__(scope, receive, effective_send)
+            await super().__call__(scope, receive, guarded_send)
         except BaseException as exc:
             if not _contains_send_aborted(exc):
                 raise
@@ -638,12 +670,7 @@ class WorkerRuntime:
             test_fail_cleanup_verification=config.test_fail_cleanup_verification,
             tz=config.tz,
         )
-        self._shutdown_timeout = max(
-            2.0,
-            effective_runner_config.terminate_grace_seconds
-            + effective_runner_config.cleanup_verify_timeout_seconds
-            + 2.0,
-        )
+        self._shutdown_timeout = runtime_shutdown_budget(effective_runner_config)
         self.runner.set_cancel_wait_timeout(self._shutdown_timeout)
 
         if config.ipc_fd is not None:
@@ -1057,7 +1084,7 @@ def main() -> None:
             port=config.port,
             access_log=False,
             log_level="warning",
-            timeout_graceful_shutdown=2.0,
+            timeout_graceful_shutdown=runtime_shutdown_budget(runner_config),
         )
     )
     holder["server"] = server

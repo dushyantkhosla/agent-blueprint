@@ -797,7 +797,7 @@ async def test_entrypoint_sigterm_bounded_with_stalled_http_response(tmp_path):
         await asyncio.sleep(0.2)
 
         server_process.send_signal(signal.SIGTERM)
-        exit_deadline = loop.time() + 4
+        exit_deadline = loop.time() + 6
         while loop.time() < exit_deadline and server_process.poll() is None:
             await asyncio.sleep(0.05)
         assert server_process.poll() is not None, (
@@ -866,7 +866,7 @@ async def test_fatal_shutdown_bounded_with_stalled_http_response(tmp_path):
         await asyncio.sleep(0.2)
 
         running.app.state.runtime._trigger_fatal(1)
-        await asyncio.wait_for(running.task, timeout=4)
+        await asyncio.wait_for(running.task, timeout=6)
         await _wait_for_pid_dead(shell_pid)
         await _wait_for_pid_dead(detached_pid)
     finally:
@@ -874,3 +874,105 @@ async def test_fatal_shutdown_bounded_with_stalled_http_response(tmp_path):
             stalled_sock.close()
         if not running.task.done():
             await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_entrypoint_sigterm_ignoring_command_gets_terminal_shutdown(tmp_path):
+    import signal
+    import socket
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import httpx
+
+    worker_dir = Path(__file__).resolve().parents[1]
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "artifacts").mkdir()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(worker_dir / "src")
+    env["WORKER_HOST"] = "127.0.0.1"
+    env["WORKER_PORT"] = str(port)
+    env["WORKER_AUTH_TOKEN"] = "sigterm-ignore-token"
+    env["WORKER_WORKSPACE_ROOT"] = str(tmp_path)
+    env["WORKER_HOME_DIR"] = str(tmp_path / "home")
+    # Grace is longer than the old 2s graceful HTTP timeout; the server must
+    # use its runtime cleanup budget and still deliver the terminal event.
+    env["WORKER_TERMINATE_GRACE_SECONDS"] = "2.5"
+    env["WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS"] = "1.0"
+    env.update(fresh_lease_env(tmp_path))
+    server_process = subprocess.Popen(
+        [sys.executable, "-m", "skill_worker.server"],
+        cwd=worker_dir,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        ready = False
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", timeout=10
+        ) as client:
+            for _ in range(200):
+                if server_process.poll() is not None:
+                    break
+                try:
+                    health = await client.get("/healthz")
+                    if health.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.05)
+            assert ready
+
+            command = (
+                "trap '' TERM; echo $$ > sigterm-ignore.pid; "
+                "while :; do sleep 0.2; done"
+            )
+            events = []
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers={"Authorization": "Bearer sigterm-ignore-token"},
+                json={"command": command},
+            ) as response:
+                assert response.status_code == 200
+                lines = response.aiter_lines()
+                async for line in lines:
+                    if not line:
+                        continue
+                    event = json.loads(line)
+                    events.append(event)
+                    if event.get("type") == "started":
+                        break
+                pid = await _wait_for_pid_file(tmp_path / "sigterm-ignore.pid")
+                server_process.send_signal(signal.SIGTERM)
+
+                async def read_remaining():
+                    async for line in lines:
+                        if line:
+                            events.append(json.loads(line))
+
+                await asyncio.wait_for(read_remaining(), timeout=7)
+            await _wait_for_pid_dead(pid)
+            deadline = asyncio.get_running_loop().time() + 7
+            while (
+                asyncio.get_running_loop().time() < deadline
+                and server_process.poll() is None
+            ):
+                await asyncio.sleep(0.05)
+            assert server_process.poll() is not None
+    finally:
+        if server_process.poll() is None:
+            server_process.kill()
+            server_process.wait(timeout=5)
+
+    assert events[0] == {"type": "started"}
+    assert terminal_events(events) == [
+        {"type": "error", "code": "shutdown", "message": "worker is shutting down"}
+    ]

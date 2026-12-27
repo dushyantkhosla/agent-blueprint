@@ -16,7 +16,7 @@ from fastapi import FastAPI
 
 from skill_worker.config import RunnerConfig, WorkerConfig
 from skill_worker.lease import write_lease
-from skill_worker.server import create_app
+from skill_worker.server import create_app, runtime_shutdown_budget
 
 TOKEN = "worker-test-secret-token"
 
@@ -93,7 +93,7 @@ async def start_worker(
         log_level="warning",
         access_log=False,
         lifespan="on",
-        timeout_graceful_shutdown=1.5,
+        timeout_graceful_shutdown=runtime_shutdown_budget(runner_config),
     )
     server = uvicorn.Server(uv_config)
     holder["server"] = server

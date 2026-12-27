@@ -1006,3 +1006,114 @@ async def test_command_response_pump_append_output_tiny_chunks_is_linear(tmp_pat
         if json.loads(line).get("type") == "output"
     )
     assert text == "x" * 200_000
+
+
+@pytest.mark.asyncio
+async def test_stalled_reader_after_command_finishes_releases_slot_bounded(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(
+            tmp_path,
+            max_concurrency=1,
+            queue_timeout_seconds=0,
+            max_output_bytes=8 * 1024 * 1024,
+            default_timeout_seconds=10.0,
+            max_timeout_seconds=20.0,
+            terminate_grace_seconds=0.2,
+            cleanup_verify_timeout_seconds=1.0,
+        )
+    )
+    sock = None
+    try:
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.setblocking(False)
+        await loop.sock_connect(sock, (parsed.hostname or "127.0.0.1", port))
+        finished = tmp_path / "stalled-response-finished"
+        command = (
+            "head -c 4000000 /dev/zero | tr '\\0' a; "
+            f"touch {finished.name}"
+        )
+        await loop.sock_sendall(sock, _raw_exec_request(port, {"command": command}))
+        deadline = loop.time() + 5
+        while loop.time() < deadline and not finished.exists():
+            await asyncio.sleep(0.02)
+        assert finished.exists()
+
+        # The command has finished, but the reader is stalled. The bounded
+        # send timeout must still release the slot and buffer promptly.
+        freed = False
+        deadline = loop.time() + 4
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            while loop.time() < deadline:
+                async with client.stream(
+                    "POST",
+                    "/exec",
+                    headers=AUTH_HEADERS,
+                    json={"command": "printf 'next\\n'"},
+                ) as second:
+                    if second.status_code == 200:
+                        events, _ = await collect_ndjson(second)
+                        freed = True
+                        break
+                    body = await second.aread()
+                    assert json.loads(body)["error"]["code"] == "busy"
+                await asyncio.sleep(0.05)
+        assert freed
+        assert "".join(
+            event["data"] for event in events if event.get("type") == "output"
+        ) == "next\n"
+        assert [event for event in events if event.get("type") in {"exit", "error"}] == [
+            {"type": "exit", "exit_code": 0}
+        ]
+    finally:
+        if sock is not None:
+            sock.close()
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_send_guard_retrieves_completed_send_exception_on_cancellation():
+    import gc
+
+    from skill_worker.server import CommandStreamingResponse, SlotLease
+
+    async def empty_content():
+        if False:
+            yield b""
+
+    lease = SlotLease(asyncio.Semaphore(1))
+    response = CommandStreamingResponse(
+        empty_content(),
+        lease,
+        stop_event=asyncio.Event(),
+    )
+    loop = asyncio.get_running_loop()
+    errors = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: errors.append(context))
+    outer_task = None
+
+    async def failing_send(_message):
+        loop.call_soon(outer_task.cancel)
+        raise RuntimeError("send failed")
+
+    try:
+        outer_task = asyncio.create_task(
+            response._send_with_bounds(failing_send, {"type": "http.response.body"})
+        )
+        with suppress(asyncio.CancelledError, RuntimeError):
+            await outer_task
+        outer_task = None
+        gc.collect()
+        await asyncio.sleep(0.05)
+    finally:
+        loop.set_exception_handler(previous_handler)
+    assert not any(
+        "never retrieved" in str(context.get("message", ""))
+        for context in errors
+    )

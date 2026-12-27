@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Local hot-reload dev server for the PWA + a dedicated dev voice gateway.
-# Source changes in app/src and workspace/soul.md apply without rebuilding
-# images; gateway Python changes hot-reload via the bind-mounted src in
-# compose.dev.yaml (uvicorn --reload). The dev gateway reaches this host dev
-# server through host.docker.internal and is exposed only on loopback.
+# Local hot-reload dev server for the PWA + a dedicated dev voice gateway and
+# execution worker/firewall. Source changes in app/src and workspace/soul.md
+# apply without rebuilding images; gateway Python changes hot-reload via the
+# bind-mounted src in compose.dev.yaml (uvicorn --reload). The dev gateway
+# reaches this host dev server through host.docker.internal and is exposed only
+# on loopback; the dev worker/firewall has its own containers, volumes,
+# networks and token/credentials and publishes its control port on loopback.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,6 +15,13 @@ set -a
 # shellcheck disable=SC1091
 source "$ROOT/.env"
 set +a
+
+# The host dev agent talks to the dev worker only. Validate the dedicated dev
+# token before touching Docker or reusing any production worker settings.
+if ! bash "$ROOT/scripts/check-worker-dev-env.sh" "$ROOT/.env"; then
+  echo "Fix WORKER_DEV_AUTH_TOKEN in .env and re-run pnpm dev." >&2
+  exit 1
+fi
 
 # Pick the first free port starting at DEV_PORT (default 5173) so other
 # projects on 5173 do not collide.
@@ -32,16 +41,13 @@ export DATA_DIR="$ROOT/app/.dev-data"
 mkdir -p "$DATA_DIR"
 
 export VOICE_GATEWAY_DEV_PORT="${VOICE_GATEWAY_DEV_PORT:-8001}"
+WORKER_DEV_PORT="${WORKER_DEV_PORT:-8002}"
 
-# Start only the dev gateway from the root compose project + dev override.
-# The image only supplies dependencies (src/static are bind-mounted with
-# hot reload), so rebuild only when the dependency inputs change: hash
-# Dockerfile + pyproject.toml + uv.lock and compare with the stamp written
-# after the last successful build/start. Missing image also builds (compose
-# would auto-build anyway, but the explicit flag keeps the stamp honest).
-# Prod agent/web services are not touched.
-# (rm first: clears any pre-compose manually-run voice-gateway-dev container.)
-docker rm -f voice-gateway-dev >/dev/null 2>&1 || true
+# Start only the dev services from the root compose project + dev override.
+# Prod agent/web/worker services are not touched.
+# (rm first: clears any pre-compose manually-run *-dev containers. Production
+# worker/worker-firewall names are never removed here.)
+docker rm -f voice-gateway-dev worker-dev worker-firewall-dev >/dev/null 2>&1 || true
 # External network/volumes (see docker-compose.yml): create if missing.
 docker network create agent-net >/dev/null 2>&1 || true
 docker volume create voice-gateway_voice_gateway_models >/dev/null
@@ -51,18 +57,44 @@ sha256() {
 }
 DEPS_HASH="$(cat voice-gateway/Dockerfile voice-gateway/pyproject.toml voice-gateway/uv.lock | sha256 | awk '{print $1}')"
 STAMP_FILE="$DATA_DIR/.voice-gateway-image.hash"
+worker_deps_hash() {
+  {
+    cat worker/Dockerfile worker/pyproject.toml worker/uv.lock
+    find worker/src worker/firewall -type f \
+      -not -path '*/__pycache__/*' -not -name '*.pyc' -print \
+      | LC_ALL=C sort \
+      | while IFS= read -r file; do cat "$file"; done
+  } | sha256 | awk '{print $1}'
+}
+WORKER_DEPS_HASH="$(worker_deps_hash)"
+WORKER_STAMP_FILE="$DATA_DIR/.skill-worker-dev-image.hash"
 BUILD_FLAG=""
 if ! docker image inspect voice-gateway:local >/dev/null 2>&1 \
   || [ ! -f "$STAMP_FILE" ] \
-  || [ "$(cat "$STAMP_FILE")" != "$DEPS_HASH" ]; then
+  || [ "$(cat "$STAMP_FILE")" != "$DEPS_HASH" ] \
+  || ! docker image inspect skill-worker-dev:local >/dev/null 2>&1 \
+  || ! docker image inspect skill-worker-firewall-dev:local >/dev/null 2>&1 \
+  || [ ! -f "$WORKER_STAMP_FILE" ] \
+  || [ "$(cat "$WORKER_STAMP_FILE")" != "$WORKER_DEPS_HASH" ]; then
   BUILD_FLAG="--build"
 fi
 # shellcheck disable=SC2086 # BUILD_FLAG is either empty or "--build"
-docker compose -f docker-compose.yml -f compose.dev.yaml up -d $BUILD_FLAG voice-gateway
+docker compose -f docker-compose.yml -f compose.dev.yaml up -d $BUILD_FLAG \
+  voice-gateway worker-firewall-dev worker-dev
 printf '%s' "$DEPS_HASH" > "$STAMP_FILE"
+printf '%s' "$WORKER_DEPS_HASH" > "$WORKER_STAMP_FILE"
 
 echo "Dev voice gateway: ws://127.0.0.1:${VOICE_GATEWAY_DEV_PORT} -> http://host.docker.internal:${APP_PORT}"
+echo "Dev execution worker: http://127.0.0.1:${WORKER_DEV_PORT} (separate dev container/volumes/token)"
 echo "Dev PWA + agent:   http://localhost:${APP_PORT}  (data: app/.dev-data)"
 cd "$ROOT/app"
-VOICE_GATEWAY_DEV_URL="http://127.0.0.1:${VOICE_GATEWAY_DEV_PORT}" \
-  exec npm run dev -- --host 127.0.0.1 --port "$APP_PORT" --strictPort
+# Hand the host dev agent the dev worker endpoint and dev bearer token.
+# Worker-scoped credentials stay in the worker container, never in the host
+# agent's environment; production token/credential values are not inherited.
+DEV_AUTH_TOKEN_VALUE="$WORKER_DEV_AUTH_TOKEN"
+unset WORKER_CREDENTIALS WORKER_DEV_CREDENTIALS WORKER_DEV_AUTH_TOKEN
+exec env \
+  VOICE_GATEWAY_DEV_URL="http://127.0.0.1:${VOICE_GATEWAY_DEV_PORT}" \
+  WORKER_URL="http://127.0.0.1:${WORKER_DEV_PORT}" \
+  WORKER_AUTH_TOKEN="$DEV_AUTH_TOKEN_VALUE" \
+  npm run dev -- --host 127.0.0.1 --port "$APP_PORT" --strictPort

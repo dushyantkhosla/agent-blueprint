@@ -207,6 +207,8 @@ class WorkerRuntime:
         self._lease_loss_task: asyncio.Task[None] | None = None
         self._last_lease_sequence: int | None = None
         self._last_lease_timestamp: float | None = None
+        self._lease_recovery_timeout = 30.0
+        self._fence_settled = asyncio.Event()
 
     def _trigger_fatal(self, code: int) -> None:
         if self.fatal_exit_code is None:
@@ -225,6 +227,8 @@ class WorkerRuntime:
     def lease_ready(self) -> bool:
         if self._lease_path is None:
             return True
+        if self._lease_lost:
+            return False
         status = check_lease(self._lease_path, self._lease_max_age_seconds)
         if not status.fresh:
             return False
@@ -254,33 +258,87 @@ class WorkerRuntime:
                 self._fence_for_lease_loss()
             )
 
+    async def _wait_for_restarted_firewall_lease(
+        self,
+        *,
+        previous_sequence: int | None,
+        previous_timestamp: float | None,
+    ) -> None:
+        """Wait for a fresh lease written by a restarted firewall.
+
+        The worker must exit for Docker to restart it into the current firewall
+        network namespace, but exiting while Docker is still restarting the
+        firewall makes the worker start fail with "cannot join network
+        namespace ... is restarting" and Docker does not retry that failed
+        start. Waiting for the firewall to publish a *new* fresh lease first
+        ensures the firewall container is running before this process exits.
+        The process stays fenced the whole time.
+        """
+        if self._lease_path is None:
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._lease_recovery_timeout
+        while True:
+            status = check_lease(self._lease_path, self._lease_max_age_seconds)
+            if status.fresh and (
+                status.sequence != previous_sequence
+                or status.timestamp != previous_timestamp
+            ):
+                return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.05, remaining))
+
     async def _fence_for_lease_loss(self) -> None:
         try:
             print(
                 "skill-worker: firewall lease lost; fencing worker",
                 file=sys.stderr,
             )
+            previous_sequence = self._last_lease_sequence
+            previous_timestamp = self._last_lease_timestamp
+            self._fence_settled.clear()
             try:
                 await self.runner.send_fence("firewall_lease_lost")
             except Exception:
-                self._trigger_fatal(1)
-                return
-            await asyncio.sleep(self._shutdown_timeout + 2.0)
+                self._fence_settled.set()
+            # Wait for the runner to finish cleanup verification (or die) so
+            # command trees are cleaned before the container exits. The runner
+            # intentionally reports this fence as fatal/unverified; hold the
+            # process exit until the restarted firewall is up instead.
+            try:
+                await asyncio.wait_for(
+                    self._fence_settled.wait(),
+                    timeout=max(0.1, self._shutdown_timeout + 2.0),
+                )
+            except asyncio.TimeoutError:
+                pass
+            await self._wait_for_restarted_firewall_lease(
+                previous_sequence=previous_sequence,
+                previous_timestamp=previous_timestamp,
+            )
             if self.fatal_exit_code is None:
                 self._trigger_fatal(1)
         except asyncio.CancelledError:
             raise
 
     def _runner_disconnected(self) -> None:
+        self._fence_settled.set()
         if self.shutting_down:
             return
         self.fenced = True
+        if self._lease_lost:
+            # The lease-loss task coordinates when to exit after a fresh lease
+            # from the restarted firewall appears.
+            return
         self._trigger_fatal(1)
 
     def _on_fence(self, phase: str, reason: str) -> None:
         if phase == "started":
             self.fenced = True
         elif phase == "verified":
+            self._fence_settled.set()
             if (
                 not self.shutting_down
                 and self.fatal_exit_code is None
@@ -289,7 +347,9 @@ class WorkerRuntime:
                 self.fenced = False
         elif phase == "unverified":
             self.fenced = True
-            self._trigger_fatal(1)
+            self._fence_settled.set()
+            if not self._lease_lost:
+                self._trigger_fatal(1)
 
     def _on_shutdown_done(self, verified: bool) -> None:
         self._shutdown_verified = verified
@@ -304,6 +364,7 @@ class WorkerRuntime:
     ) -> None:
         self._lease_path = config.firewall_lease_path
         self._lease_max_age_seconds = config.firewall_lease_max_age_seconds
+        self._lease_recovery_timeout = config.firewall_startup_timeout_seconds
         effective_runner_config = runner_config or RunnerConfig(
             workspace_root=config.workspace_root,
             home_dir=config.home_dir,

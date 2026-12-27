@@ -239,6 +239,68 @@ async def test_lease_loss_fences_active_commands_and_kills_detached_tree(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_lease_loss_stays_fenced_until_fresh_lease_from_restarted_firewall_before_exit(
+    tmp_path,
+):
+    lease = tmp_path / "lease" / "lease.json"
+    lease.parent.mkdir()
+    write_lease(lease, sequence=4, now=time.time())
+    running = await start_worker(
+        make_config(
+            tmp_path,
+            firewall_lease_path=lease,
+            firewall_lease_max_age_seconds=1.0,
+            firewall_lease_check_interval_seconds=0.05,
+            firewall_startup_timeout_seconds=3.0,
+            terminate_grace_seconds=0.2,
+            cleanup_verify_timeout_seconds=1.0,
+        )
+    )
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=10) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            lease.unlink()
+            for _ in range(100):
+                if running.app.state.runtime.fenced:
+                    break
+                await asyncio.sleep(0.02)
+            assert running.app.state.runtime.fenced
+            # The worker must remain alive (fenced, not restarted) until the
+            # restarted firewall publishes a fresh lease. It must not reopen
+            # commands in the old network namespace while waiting.
+            await asyncio.sleep(0.4)
+            assert running.app.state.runtime.fatal_exit_code is None
+            assert not running.task.done()
+            assert (await client.get("/healthz")).status_code == 503
+            marker = tmp_path / "must-not-run-before-restart"
+            rejected = await client.post(
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": f"touch {marker.name}"},
+            )
+            assert rejected.status_code == 503
+            assert rejected.json()["error"]["code"] == "fenced"
+            assert not marker.exists()
+
+            # A new firewall incarnation publishes a fresh sequence/timestamp.
+            write_lease(lease, sequence=1, now=time.time())
+            for _ in range(200):
+                if (
+                    running.app.state.runtime.fatal_exit_code is not None
+                    and running.task.done()
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert running.app.state.runtime.fenced
+            assert running.app.state.runtime.fatal_exit_code == 1
+            assert running.task.done()
+            assert not marker.exists()
+    finally:
+        if not running.task.done():
+            await running.stop()
+
+
+@pytest.mark.asyncio
 async def test_refreshed_same_lease_stays_healthy_but_firewall_counter_restart_fences(
     tmp_path,
 ):

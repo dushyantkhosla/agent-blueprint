@@ -121,8 +121,25 @@ pnpm dev        # equivalent: ./scripts/dev.sh
 It reads `.env` from the repo root, picks the first free port from `5173`, stores dev data in
 `app/.dev-data`, starts a dedicated loopback-only `voice-gateway-dev` container on port `8001` (root
 compose + `compose.dev.yaml`, bind-mounted gateway source with auto-reload) that points at the host
-dev server, and runs Vite dev. Open the printed `http://localhost:<port>` URL.
+dev server, plus separate `worker-dev` and `worker-firewall-dev` containers from
+`compose.dev.yaml`, and runs Vite dev. Open the printed `http://localhost:<port>` URL.
 Vite proxies only `/voice` WebSocket upgrades to the dev gateway.
+
+The dev worker is a distinct stack from the production `worker`/`worker-firewall`: separate
+containers, project-scoped `worker_dev_workspace`/`worker_dev_home`/`worker_dev_firewall_lease`
+volumes, `worker-dev-control`/`worker-dev-egress` networks, loopback-only control port
+`127.0.0.1:${WORKER_DEV_PORT:-8002}`, and dev-only token/credentials. `pnpm dev` requires a
+non-empty `WORKER_DEV_AUTH_TOKEN` in root `.env` distinct from both `PWA_AUTH_TOKEN` and
+`WORKER_AUTH_TOKEN`; it fails closed with a clear message rather than reusing production
+credentials. Optional `WORKER_DEV_CREDENTIALS` is a JSON object for dev worker-scoped
+credentials. The host dev agent receives `WORKER_URL=http://127.0.0.1:<dev port>` and the dev
+token (the dev credentials stay in `worker-dev`), so it never calls the production worker or
+shares its data. The dev firewall keeps the same fail-closed rules/lease checks as production,
+with the explicit dev-only exception that new TCP 8787 is accepted on its egress interface from
+the configured Docker host gateway for the loopback port mapping. Dev mounts the host
+`workspace/skills` (read-only), `workspace/bin` (read-only), and `workspace/artifacts`
+(read-write, shared with the host dev agent); it does not start, recreate, or stop production
+worker services.
 
 To run only the SvelteKit dev server manually:
 
@@ -164,9 +181,9 @@ transcript under the fallback model and the switch is logged.
 ├── Dockerfile                      # Slim node:22-slim base image, non-root agent, essential CLIs only
 ├── Dockerfile.specialized.example  # Child image example: Python + uv + RenderCV for an HR agent
 ├── docker-compose.yml              # web (Caddy :3000) + agent + voice-gateway on external agent-net; one .env
-├── compose.dev.yaml                # Dev override (bind-mounted gateway src, --reload) used by scripts/dev.sh
+├── compose.dev.yaml                # Dev override (voice-gateway-dev + separate worker-dev/worker-firewall-dev) used by scripts/dev.sh
 ├── package.json                    # pnpm/npm shortcuts only: `dev` and `deploy` -> scripts/
-├── scripts/                        # dev.sh (hot-reload stack), deploy.sh (compose up -d --build), worker-env check
+├── scripts/                        # dev.sh (hot-reload stack), deploy.sh (compose up -d --build), prod/dev worker-env checks
 ├── Caddyfile                       # Serves the PWA/API and proxies /voice WebSocket upgrades to voice-gateway
 ├── worker/                         # Isolated execution worker server/runner image + tests; firewall/Dockerfile is its sidecar
 ├── voice-gateway/                  # Speech microservice (VAD/STT/TTS WebSocket), built as the root compose voice-gateway service; own compose.yaml is standalone/mock only
@@ -354,16 +371,34 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   addresses. The agent starts independently if the worker is unavailable and
   surfaces worker errors through `run_command`; it never falls back to local
   bash.
+- **Development stack (`pnpm dev`):** `compose.dev.yaml` defines separate
+  `worker-dev`/`worker-firewall-dev` services and containers, dev
+  `worker-dev-control`/`worker-dev-egress` networks, and
+  `worker_dev_workspace`/`worker_dev_home`/`worker_dev_firewall_lease` volumes.
+  The control port is published only on host loopback
+  (`127.0.0.1:${WORKER_DEV_PORT:-8002}`) as an explicit dev exception; bearer
+  auth with `WORKER_DEV_AUTH_TOKEN` is still required. The dev firewall keeps
+  the same fail-closed rules/lease checks and adds only an ingress allow for
+  new TCP 8787 from the dev egress Docker host gateway (the loopback mapping
+  source), while keeping egress restrictions and worker→host/private blocking.
+  Dev mounts the host `workspace/skills`/`bin` read-only and `workspace/artifacts`
+  read-write. Dev never removes, recreates, or shares the production worker
+  containers, networks, volumes or secrets, and production deployment
+  (`docker-compose.yml` only) never starts dev services.
 - **Fail-closed lease:** the firewall installs IPv4/IPv6 default-DROP rules,
   verifies the actual kernel ruleset, then refreshes a timestamp/counter lease
   in a small shared volume. The worker waits for a fresh lease before
   listening, checks it for `/healthz` and every `/exec`, and checks it
   periodically while commands run. Rule/lease loss fences the worker, kills
-  active command trees, rejects new commands, and exits nonzero so Docker's
-  restart policy restarts worker/firewall; recovery requires a fresh verified
-  lease and current firewall network namespace. Active streams interrupted by a
-  firewall/worker restart may end as uncertain (no terminal event), which the
-  agent reports as `worker_interrupted`.
+  active command trees, and rejects new commands. The fenced worker then waits
+  (bounded by `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS`) for the restarted
+  firewall to publish a fresh lease before exiting nonzero, so Docker restarts
+  the worker only after the firewall container is running again and it can join
+  the current firewall network namespace reliably; recovery requires that fresh
+  verified lease. If no fresh lease appears before the timeout, the worker exits
+  nonzero for fail-closed restart/operator recovery. Active streams interrupted
+  by a firewall/worker restart may end as uncertain (no terminal event), which
+  the agent reports as `worker_interrupted`.
 - **Workspace mounts:** `/workspace/skills` and `/workspace/bin` are read-only
   agent workspace mounts; `/workspace/artifacts` is the shared read-write
   artifacts bind mount (worker writes appear immediately for local tools and
@@ -383,6 +418,13 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   the same name — set an independent, spend-capped/rotatable value in
   `WORKER_CREDENTIALS`. Rotate credentials/tokens by editing root `.env` and
   redeploying (agent for its token; worker for worker credentials).
+  Development uses separate required `WORKER_DEV_AUTH_TOKEN` (non-empty and
+  distinct from both `PWA_AUTH_TOKEN` and `WORKER_AUTH_TOKEN`) and optional
+  `WORKER_DEV_CREDENTIALS`; `scripts/dev.sh` validates the dev token with
+  `scripts/check-worker-dev-env.sh` before touching Docker and fails closed
+  instead of falling back to production values. `pnpm dev` hands the host dev
+  agent `WORKER_URL=http://127.0.0.1:<WORKER_DEV_PORT>` and the dev token; dev
+  credentials remain only in `worker-dev`.
 - **Worker settings:** optional root `.env` variables (defaults shown in
   `.env.example`) configure timeouts, concurrency, output cap, heartbeat,
   cleanup grace/verification, timezone, resource limits (`WORKER_MEMORY_LIMIT`,
@@ -403,8 +445,10 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   kernel-uninterruptible processes; an unobserved network partition is bounded
   by transport detection and command timeout, not immediate disconnect.
   Production firewall rules block private/reserved IPv4 and non-loopback IPv6
-  and drop unsolicited egress-inbound traffic; see `worker/README.md` for the
-  detailed contract and opt-in container checks.
+  and drop unsolicited egress-inbound traffic; the dev worker's loopback-only
+  published control port is the explicit dev exception (still bearer-authenticated
+  with the separate dev token). See `worker/README.md` for the detailed contract
+  and opt-in container checks.
 
 ## Operations guide
 
@@ -414,8 +458,9 @@ extensions keep their existing behavior; only `run_command` uses the worker.
 - **Health:** Compose healthcheck hits `/api/health` every 10s (`start_period: 20s`).
 - **Logs:** `docker compose logs -f agent`; worker/firewall logs via `docker compose logs -f worker
   worker-firewall` (minimal operational events only — no tokens, request bodies, command text,
-  output, or credential values). Pi Durable non-fatal reports and extension load errors are logged
-  with `[pi-durable]` / `[agent]` prefixes.
+  output, or credential values). Dev logs: `docker compose -f docker-compose.yml -f compose.dev.yaml
+  logs -f worker-dev worker-firewall-dev` (or `docker logs worker-dev`). Pi Durable non-fatal reports
+  and extension load errors are logged with `[pi-durable]` / `[agent]` prefixes.
 - **Backup:** stop the service, then archive the named volume (single owner while stopped):
   ```bash
   docker compose stop agent
@@ -428,6 +473,9 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   model cache volume (models re-download on next start), and the worker scratch/home/firewall-lease
   volumes. To reset only the worker scratch/cache, stop the worker and remove/reset the compose-
   project-prefixed `worker_workspace`/`worker_home` volumes (artifacts are host bind-mounted files).
+  To reset only dev worker scratch/cache, stop `worker-dev`/`worker-firewall-dev` and remove/reset
+  the compose-project-prefixed `worker_dev_workspace`/`worker_dev_home`/`worker_dev_firewall_lease`
+  volumes; production worker volumes are untouched.
 - **Voice gateway:** logs via `docker compose logs -f voice-gateway`; health is internal-only at
   `voice-gateway:8000/healthz` (no host port in prod). In dev, the gateway container is
   `voice-gateway-dev` on loopback `:8001` and is not part of the prod project state.

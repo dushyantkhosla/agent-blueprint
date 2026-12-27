@@ -1123,6 +1123,21 @@ def test_rule_loss_fences_active_command_and_recovers_after_verification(stack):
         )
         assert healthcheck.returncode == 0, healthcheck.stderr
 
+        fw_started_at = _docker(
+            "inspect",
+            "-f",
+            "{{.State.StartedAt}}",
+            stack.firewall_name,
+            check=True,
+        ).stdout.strip()
+        worker_started_at = _docker(
+            "inspect",
+            "-f",
+            "{{.State.StartedAt}}",
+            stack.worker_name,
+            check=True,
+        ).stdout.strip()
+        assert worker_started_at >= fw_started_at
         status, events, _ = _exec_events(
             stack, stack.helper, "printf 'recovered\\n'"
         )

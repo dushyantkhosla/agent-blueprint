@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import socket
+import time
 from contextlib import suppress
 from urllib.parse import urlsplit
 
@@ -562,7 +563,10 @@ async def test_prefetch_error_closes_iterator_and_releases_slot(tmp_path):
         assert response.status_code == 200
         sent = []
 
+        never = asyncio.Event()
+
         async def receive():
+            await never.wait()
             return {"type": "http.disconnect"}
 
         async def send(message):
@@ -822,3 +826,183 @@ async def test_post_spawn_cancel_terminal_without_started_is_not_http_503(
         ]
     finally:
         await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_stalled_response_holds_slot_until_drained_or_closed(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    allow_send = asyncio.Event()
+    response_task = None
+    try:
+        async def emit(_request, control=None):
+            yield {"type": "started"}
+            yield {"type": "output", "data": "x" * 4096}
+            yield {"type": "exit", "exit_code": 0}
+
+        running.app.state.runtime.runner.execute = emit
+        endpoint = _exec_endpoint(running.app)
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        assert response.status_code == 200
+        send_blocked = asyncio.Event()
+        sent = []
+
+        async def receive():
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message.get("type") == "http.response.body":
+                send_blocked.set()
+                await allow_send.wait()
+            sent.append(message)
+
+        response_task = asyncio.create_task(
+            response({"type": "http", "method": "POST", "path": "/exec"}, receive, send)
+        )
+        await asyncio.wait_for(send_blocked.wait(), timeout=2)
+
+        async def reject(_request, control=None):
+            yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+        running.app.state.runtime.runner.execute = reject
+        busy = await endpoint(_make_exec_request({"command": "true"}))
+        assert busy.status_code == 503
+        assert json.loads(busy.body)["error"]["code"] == "busy"
+
+        allow_send.set()
+        await asyncio.wait_for(response_task, timeout=2)
+        response_task = None
+
+        freed = await endpoint(_make_exec_request({"command": "true"}))
+        assert freed.status_code == 503
+        assert json.loads(freed.body)["error"]["code"] == "fenced"
+
+        # Closing/canceling a second stalled response also releases its slot.
+        running.app.state.runtime.runner.execute = emit
+        response = await endpoint(_make_exec_request({"command": "true"}))
+        send_blocked = asyncio.Event()
+
+        async def blocking_send(message):
+            if message.get("type") == "http.response.body":
+                send_blocked.set()
+                await asyncio.Event().wait()
+            sent.append(message)
+
+        response_task = asyncio.create_task(
+            response(
+                {"type": "http", "method": "POST", "path": "/exec"},
+                receive,
+                blocking_send,
+            )
+        )
+        await asyncio.wait_for(send_blocked.wait(), timeout=2)
+        still_busy = await endpoint(_make_exec_request({"command": "true"}))
+        assert still_busy.status_code == 503
+        assert json.loads(still_busy.body)["error"]["code"] == "busy"
+        response_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await response_task
+        response_task = None
+        running.app.state.runtime.runner.execute = reject
+        freed_after_close = await endpoint(_make_exec_request({"command": "true"}))
+        assert freed_after_close.status_code == 503
+        assert json.loads(freed_after_close.body)["error"]["code"] == "fenced"
+    finally:
+        allow_send.set()
+        if response_task is not None and not response_task.done():
+            response_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await response_task
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_mid_body_client_disconnect_is_clean_and_never_executes(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    sock = None
+    try:
+        executed = asyncio.Event()
+
+        async def record(_request, control=None):
+            executed.set()
+            yield {"type": "started"}
+            yield {"type": "exit", "exit_code": 0}
+
+        running.app.state.runtime.runner.execute = record
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await loop.sock_connect(sock, (parsed.hostname or "127.0.0.1", port))
+        partial = (
+            b"POST /exec HTTP/1.1\r\n"
+            + f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
+            + f"Authorization: {AUTH_HEADERS['Authorization']}\r\n".encode("ascii")
+            + b"Content-Type: application/json\r\n"
+            + b"Content-Length: 100\r\n\r\n"
+            + b'{"command":'
+        )
+        await loop.sock_sendall(sock, partial)
+        sock.close()
+        sock = None
+        await asyncio.sleep(0.3)
+        assert not executed.is_set()
+
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            health = await client.get("/healthz")
+            assert health.status_code == 200
+
+            async def reject(_request, control=None):
+                yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+            running.app.state.runtime.runner.execute = reject
+            second = await client.post(
+                "/exec", headers=AUTH_HEADERS, json={"command": "true"}
+            )
+        assert second.status_code == 503
+        assert second.json()["error"]["code"] == "fenced"
+        assert not executed.is_set()
+    finally:
+        if sock is not None:
+            sock.close()
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_command_response_pump_append_output_tiny_chunks_is_linear(tmp_path):
+    from conftest import make_config
+    from skill_worker.ipc import CommandControl
+    from skill_worker.server import CommandResponsePump, SlotLease
+
+    lease = SlotLease(asyncio.Semaphore(1))
+    pump = CommandResponsePump(
+        make_config(tmp_path),
+        events=None,
+        first_event=None,
+        prefetch_error=True,
+        control=CommandControl(),
+        lease=lease,
+    )
+    started = time.perf_counter()
+    for _ in range(200_000):
+        pump._append_output("x")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"tiny-chunk append took {elapsed:.3f}s"
+
+    pump._finish()
+    lines = [line async for line in pump.stream()]
+    text = "".join(
+        json.loads(line)["data"]
+        for line in lines
+        if json.loads(line).get("type") == "output"
+    )
+    assert text == "x" * 200_000

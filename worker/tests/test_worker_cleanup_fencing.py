@@ -706,3 +706,171 @@ def test_supervisor_does_not_spawn_after_buffered_cancel(
         }
     ]
     assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_entrypoint_sigterm_bounded_with_stalled_http_response(tmp_path):
+    import signal
+    import socket
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import httpx
+
+    worker_dir = Path(__file__).resolve().parents[1]
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "artifacts").mkdir()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(worker_dir / "src")
+    env["WORKER_HOST"] = "127.0.0.1"
+    env["WORKER_PORT"] = str(port)
+    env["WORKER_AUTH_TOKEN"] = "stalled-shutdown-token"
+    env["WORKER_WORKSPACE_ROOT"] = str(tmp_path)
+    env["WORKER_HOME_DIR"] = str(tmp_path / "home")
+    env["WORKER_TERMINATE_GRACE_SECONDS"] = "0.2"
+    env["WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS"] = "1.0"
+    env["WORKER_MAX_OUTPUT_BYTES"] = str(16 * 1024 * 1024)
+    env.update(fresh_lease_env(tmp_path))
+    server_process = subprocess.Popen(
+        [sys.executable, "-m", "skill_worker.server"],
+        cwd=worker_dir,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    stalled_sock = None
+    try:
+        ready = False
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", timeout=5
+        ) as client:
+            for _ in range(200):
+                if server_process.poll() is not None:
+                    break
+                try:
+                    health = await client.get("/healthz")
+                    if health.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.05)
+            assert ready
+
+        loop = asyncio.get_running_loop()
+        stalled_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        stalled_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        stalled_sock.setblocking(False)
+        await loop.sock_connect(stalled_sock, ("127.0.0.1", port))
+        command = (
+            "echo $$ > shutdown-stall-shell.pid; "
+            "( setsid bash -c 'echo $$ > shutdown-stall-detached.pid; exec sleep 30' "
+            ">/dev/null 2>&1 < /dev/null & ); "
+            "head -c 8000000 /dev/zero | tr '\\0' a; "
+            "touch shutdown-stall-output-done; sleep 30"
+        )
+        payload = json.dumps({"command": command}).encode("utf-8")
+        request = (
+            b"POST /exec HTTP/1.1\r\n"
+            + f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
+            + b"Authorization: Bearer stalled-shutdown-token\r\n"
+            + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + payload
+        )
+        await loop.sock_sendall(stalled_sock, request)
+        shell_pid = await _wait_for_pid_file(tmp_path / "shutdown-stall-shell.pid")
+        detached_pid = await _wait_for_pid_file(
+            tmp_path / "shutdown-stall-detached.pid"
+        )
+        output_done = tmp_path / "shutdown-stall-output-done"
+        deadline = loop.time() + 5
+        while loop.time() < deadline and not output_done.exists():
+            await asyncio.sleep(0.02)
+        assert output_done.exists()
+        await asyncio.sleep(0.2)
+
+        server_process.send_signal(signal.SIGTERM)
+        exit_deadline = loop.time() + 4
+        while loop.time() < exit_deadline and server_process.poll() is None:
+            await asyncio.sleep(0.05)
+        assert server_process.poll() is not None, (
+            "worker server blocked on stalled HTTP response during shutdown"
+        )
+        await _wait_for_pid_dead(shell_pid)
+        await _wait_for_pid_dead(detached_pid)
+    finally:
+        if stalled_sock is not None:
+            stalled_sock.close()
+        if server_process.poll() is None:
+            server_process.kill()
+            server_process.wait(timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_fatal_shutdown_bounded_with_stalled_http_response(tmp_path):
+    import socket
+    from urllib.parse import urlsplit
+
+    from conftest import AUTH_HEADERS, make_config, start_worker
+
+    running = await start_worker(
+        make_config(
+            tmp_path,
+            max_concurrency=1,
+            max_output_bytes=8 * 1024 * 1024,
+            terminate_grace_seconds=0.2,
+            cleanup_verify_timeout_seconds=1.0,
+        )
+    )
+    stalled_sock = None
+    try:
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        stalled_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        stalled_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        stalled_sock.setblocking(False)
+        await loop.sock_connect(stalled_sock, ("127.0.0.1", port))
+        command = (
+            "echo $$ > fatal-stall-shell.pid; "
+            "( setsid bash -c 'echo $$ > fatal-stall-detached.pid; exec sleep 30' "
+            ">/dev/null 2>&1 < /dev/null & ); "
+            "head -c 4000000 /dev/zero | tr '\\0' a; "
+            "touch fatal-stall-output-done; sleep 30"
+        )
+        payload = json.dumps({"command": command}).encode("utf-8")
+        request = (
+            b"POST /exec HTTP/1.1\r\n"
+            + f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
+            + f"Authorization: {AUTH_HEADERS['Authorization']}\r\n".encode("ascii")
+            + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + payload
+        )
+        await loop.sock_sendall(stalled_sock, request)
+        shell_pid = await _wait_for_pid_file(tmp_path / "fatal-stall-shell.pid")
+        detached_pid = await _wait_for_pid_file(tmp_path / "fatal-stall-detached.pid")
+        output_done = tmp_path / "fatal-stall-output-done"
+        deadline = loop.time() + 5
+        while loop.time() < deadline and not output_done.exists():
+            await asyncio.sleep(0.02)
+        assert output_done.exists()
+        await asyncio.sleep(0.2)
+
+        running.app.state.runtime._trigger_fatal(1)
+        await asyncio.wait_for(running.task, timeout=4)
+        await _wait_for_pid_dead(shell_pid)
+        await _wait_for_pid_dead(detached_pid)
+    finally:
+        if stalled_sock is not None:
+            stalled_sock.close()
+        if not running.task.done():
+            await running.stop()

@@ -93,6 +93,7 @@ async def start_worker(
         log_level="warning",
         access_log=False,
         lifespan="on",
+        timeout_graceful_shutdown=1.5,
     )
     server = uvicorn.Server(uv_config)
     holder["server"] = server

@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.requests import ClientDisconnect
 
 from skill_worker.config import (
     ConfigError,
@@ -131,24 +132,85 @@ class _CloseOnceIterator:
                 await close()
 
 
+class _SendAborted(Exception):
+    """Response send was abandoned because worker shutdown is pending."""
+
+
+def _contains_send_aborted(exc: BaseException) -> bool:
+    if isinstance(exc, _SendAborted):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_contains_send_aborted(item) for item in exc.exceptions)
+    return False
+
+
 class CommandStreamingResponse(StreamingResponse):
     """Streaming NDJSON response that owns a concurrency slot until cleanup."""
+
+    SHUTDOWN_SEND_GRACE_SECONDS = 1.0
 
     def __init__(
         self,
         content: AsyncIterator[bytes],
         lease: SlotLease,
         *,
+        stop_event: asyncio.Event | None = None,
         on_close: Callable[[], Any] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(content, **kwargs)
         self._lease = lease
+        self._stop_event = stop_event
         self._on_close = on_close
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def _send_with_shutdown_guard(self, send, message) -> None:
+        assert self._stop_event is not None
+        send_task = asyncio.create_task(send(message))
+        stop_task = asyncio.create_task(self._stop_event.wait())
         try:
-            await super().__call__(scope, receive, send)
+            done, _ = await asyncio.wait(
+                {send_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if send_task in done:
+                await send_task
+                return
+            # Shutdown was requested while this send is pending (for example a
+            # stalled reader). Give the write a short bounded drain grace,
+            # then abandon the connection so server shutdown can finish.
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(send_task),
+                    timeout=self.SHUTDOWN_SEND_GRACE_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                send_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await send_task
+                raise _SendAborted()
+        except asyncio.CancelledError:
+            if not send_task.done():
+                send_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await send_task
+            raise
+        finally:
+            if not stop_task.done():
+                stop_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await stop_task
+
+    async def __call__(self, scope, receive, send) -> None:
+        effective_send = send
+        if self._stop_event is not None:
+            async def guarded_send(message):
+                await self._send_with_shutdown_guard(send, message)
+
+            effective_send = guarded_send
+        try:
+            await super().__call__(scope, receive, effective_send)
+        except BaseException as exc:
+            if not _contains_send_aborted(exc):
+                raise
         finally:
             try:
                 close = getattr(self.body_iterator, "aclose", None)
@@ -214,6 +276,8 @@ class CommandResponsePump:
         self._control = control
         self._lease = lease
         self._items: deque[bytes | str] = deque()
+        self._pending_output: list[str] = []
+        self._pending_output_bytes = 0
         self._wake = asyncio.Event()
         self._done = False
         self._closed = False
@@ -223,7 +287,16 @@ class CommandResponsePump:
         if self._task is None:
             self._task = asyncio.create_task(self._run())
 
+    def _flush_output(self) -> None:
+        if not self._pending_output:
+            return
+        self._items.append("".join(self._pending_output))
+        self._pending_output.clear()
+        self._pending_output_bytes = 0
+        self._wake.set()
+
     def _append_line(self, line: bytes) -> None:
+        self._flush_output()
         if line == self.HEARTBEAT_LINE and self._items and self._items[-1] == line:
             return
         self._items.append(line)
@@ -232,27 +305,27 @@ class CommandResponsePump:
     def _append_output(self, text: str) -> None:
         if not text:
             return
-        if (
-            self._items
-            and isinstance(self._items[-1], str)
-            and len(self._items[-1]) < 32 * 1024
-        ):
-            self._items[-1] += text
+        self._pending_output.append(text)
+        self._pending_output_bytes += len(text)
+        if len(self._pending_output) >= 256 or self._pending_output_bytes >= 32 * 1024:
+            self._flush_output()
         else:
-            self._items.append(text)
-        self._wake.set()
+            self._wake.set()
 
     def _finish(self) -> None:
+        self._flush_output()
         self._done = True
         self._wake.set()
 
     async def _next_item(self) -> bytes | str | None:
-        while not self._items and not self._done:
+        while True:
+            self._flush_output()
+            if self._items:
+                return self._items.popleft()
+            if self._done:
+                return None
             self._wake.clear()
             await self._wake.wait()
-        if self._items:
-            return self._items.popleft()
-        return None
 
     async def _run(self) -> None:
         token_redactor = StreamRedactor([self._config.auth_token])
@@ -338,7 +411,6 @@ class CommandResponsePump:
                         await self._events.aclose()
             finally:
                 self._finish()
-                self._lease.release()
 
     async def stream(self) -> AsyncIterator[bytes]:
         try:
@@ -367,6 +439,9 @@ class CommandResponsePump:
         if self._events is not None:
             with suppress(asyncio.CancelledError, Exception):
                 await self._events.aclose()
+        self._pending_output.clear()
+        self._pending_output_bytes = 0
+        self._items.clear()
         self._lease.release()
 
 class WorkerRuntime:
@@ -387,6 +462,7 @@ class WorkerRuntime:
         self._shutdown_verified: bool | None = None
         self._fatal_notified = False
         self._shutdown_timeout = 10.0
+        self.stop_event = asyncio.Event()
         self._lease_path: Path | None = None
         self._lease_max_age_seconds = 10.0
         self._lease_lost = False
@@ -400,6 +476,7 @@ class WorkerRuntime:
         if self.fatal_exit_code is None:
             self.fatal_exit_code = code
         self.fenced = True
+        self.stop_event.set()
         if not self._fatal_notified:
             self._fatal_notified = True
             if self.on_fatal is not None:
@@ -631,12 +708,14 @@ class WorkerRuntime:
                 await asyncio.to_thread(process.wait)
 
     async def begin_shutdown(self) -> None:
+        self.stop_event.set()
         if self._shutdown_task is None:
             self._shutdown_task = asyncio.create_task(self._do_shutdown())
         with suppress(asyncio.CancelledError):
             await asyncio.shield(self._shutdown_task)
 
     async def _do_shutdown(self) -> None:
+        self.stop_event.set()
         self.shutting_down = True
         try:
             await self.runner.send_shutdown()
@@ -652,6 +731,7 @@ class WorkerRuntime:
             self._trigger_fatal(1)
 
     async def shutdown(self) -> None:
+        self.stop_event.set()
         await self.begin_shutdown()
         if self._lease_loss_task is not None and not self._lease_loss_task.done():
             self._lease_loss_task.cancel()
@@ -788,6 +868,8 @@ def create_app(
         try:
             raw_body = await _read_limited_body(request)
             exec_request = validate_exec_payload(raw_body, config)
+        except ClientDisconnect:
+            return Response(status_code=499)
         except RequestError as exc:
             return error_response(exc.status_code, exc.code, exc.message)
 
@@ -902,6 +984,7 @@ def create_app(
                 response = CommandStreamingResponse(
                     pump.stream(),
                     lease,
+                    stop_event=runtime.stop_event,
                     on_close=pump.aclose,
                     media_type="application/x-ndjson",
                 )
@@ -974,6 +1057,7 @@ def main() -> None:
             port=config.port,
             access_log=False,
             log_level="warning",
+            timeout_graceful_shutdown=2.0,
         )
     )
     holder["server"] = server

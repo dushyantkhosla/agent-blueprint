@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** implemented
 
-- [ ] `run_command` accepts command, optional cwd and timeout, describes the worker/local tool split and shared-path risks, and is registered with unsafe replay semantics.
-- [ ] Against a fake worker, combined output streams through the existing running-tool display, heartbeats remain invisible, and success/nonzero results include exit status and bounded output with truncation diagnostics.
-- [ ] Timeout and output-limit results preserve available output; invalid, busy, auth, fenced, shutdown, unavailable and pre-start spawn failures are distinguished from uncertain delivery, malformed streams and interrupted calls as specified.
-- [ ] Timeout is validated and clamped; NDJSON, request and event limits are enforced; abort closes the request; no automatic retry or local fallback occurs.
-- [ ] Tests cover these cases, cancellation, registration, and replay safety; Voice keeps its existing display and interrupt/steer Speech ownership semantics.
+- [x] `run_command` accepts command, optional cwd and timeout, describes the worker/local tool split and shared-path risks, and is registered with unsafe replay semantics.
+- [x] Against a fake worker, combined output streams through the existing running-tool display, heartbeats remain invisible, and success/nonzero results include exit status and bounded output with truncation diagnostics.
+- [x] Timeout and output-limit results preserve available output; invalid, busy, auth, fenced, shutdown, unavailable and pre-start spawn failures are distinguished from uncertain delivery, malformed streams and interrupted calls as specified.
+- [x] Timeout is validated and clamped; NDJSON, request and event limits are enforced; abort closes the request; no automatic retry or local fallback occurs.
+- [x] Tests cover these cases, cancellation, registration, and replay safety; Voice keeps its existing display and interrupt/steer Speech ownership semantics.

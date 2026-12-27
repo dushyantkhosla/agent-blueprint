@@ -39,7 +39,9 @@ def encode_event(event: dict[str, Any]) -> bytes:
     )
 
 
-def _split_output_text(text: str) -> list[str]:
+def split_output_chunks(
+    text: str, max_bytes: int = MAX_OUTPUT_CHUNK_BYTES
+) -> list[str]:
     pieces: list[str] = []
     remaining = text
     while remaining:
@@ -47,14 +49,24 @@ def _split_output_text(text: str) -> list[str]:
         char_count = 0
         for char in remaining:
             char_bytes = len(char.encode("utf-8"))
-            if byte_total + char_bytes > MAX_OUTPUT_CHUNK_BYTES:
+            if byte_total + char_bytes > max_bytes:
                 break
             byte_total += char_bytes
             char_count += 1
         if char_count == 0:
             # A single spec-compliant Unicode scalar is at most 4 bytes.
             char_count = 1
-        candidate = remaining[:char_count]
+        pieces.append(remaining[:char_count])
+        remaining = remaining[char_count:]
+    return pieces
+
+
+def _split_output_text(text: str) -> list[str]:
+    pieces: list[str] = []
+    remaining = text
+    while remaining:
+        initial = split_output_chunks(remaining, MAX_OUTPUT_CHUNK_BYTES)[0]
+        candidate = initial
         if len(encode_event({"type": "output", "data": candidate})) > MAX_LINE_BYTES:
             low, high = 1, len(candidate)
             best = 1

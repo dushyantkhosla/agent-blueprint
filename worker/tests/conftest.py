@@ -14,7 +14,7 @@ import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
 
-from skill_worker.config import WorkerConfig
+from skill_worker.config import RunnerConfig, WorkerConfig
 from skill_worker.server import create_app
 
 TOKEN = "worker-test-secret-token"
@@ -43,8 +43,24 @@ async def start_worker(
     config: WorkerConfig,
     *,
     health_check: Callable[[], bool] | None = None,
+    credentials: dict[str, str] | None = None,
+    runner_config: RunnerConfig | None = None,
 ) -> RunningWorker:
-    app = create_app(config, health_check=health_check)
+    if runner_config is None:
+        runner_config = RunnerConfig(
+            workspace_root=config.workspace_root,
+            home_dir=config.home_dir,
+            max_output_bytes=config.max_output_bytes,
+            heartbeat_seconds=config.heartbeat_seconds,
+            terminate_grace_seconds=config.terminate_grace_seconds,
+            tz=config.tz,
+            credentials=credentials or {},
+        )
+    app = create_app(
+        config,
+        health_check=health_check,
+        runner_config=runner_config,
+    )
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", 0))

@@ -390,11 +390,15 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   in a small shared volume. The worker waits for a fresh lease before
   listening, checks it for `/healthz` and every `/exec`, and checks it
   periodically while commands run. Rule/lease loss fences the worker, kills
-  active command trees, rejects new commands, and exits nonzero so Docker's
-  restart policy restarts worker/firewall; recovery requires a fresh verified
-  lease and current firewall network namespace. Active streams interrupted by a
-  firewall/worker restart may end as uncertain (no terminal event), which the
-  agent reports as `worker_interrupted`.
+  active command trees, and rejects new commands. The fenced worker then waits
+  (bounded by `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS`) for the restarted
+  firewall to publish a fresh lease before exiting nonzero, so Docker restarts
+  the worker only after the firewall container is running again and it can join
+  the current firewall network namespace reliably; recovery requires that fresh
+  verified lease. If no fresh lease appears before the timeout, the worker exits
+  nonzero for fail-closed restart/operator recovery. Active streams interrupted
+  by a firewall/worker restart may end as uncertain (no terminal event), which
+  the agent reports as `worker_interrupted`.
 - **Workspace mounts:** `/workspace/skills` and `/workspace/bin` are read-only
   agent workspace mounts; `/workspace/artifacts` is the shared read-write
   artifacts bind mount (worker writes appear immediately for local tools and

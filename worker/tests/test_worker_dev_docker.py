@@ -869,30 +869,8 @@ def test_dev_rule_loss_fences_active_command_and_recovers(dev_stack: DevStack):
                     f"http://127.0.0.1:{stack.port}/healthz", timeout=2
                 )
             except httpx.HTTPError:
-                response = None
-            if response is not None and response.status_code == 200:
-                return True
-            status = _docker(
-                "inspect",
-                "-f",
-                "{{.State.Status}}",
-                stack.worker_name,
-                timeout=5,
-            ).stdout.strip()
-            error = _docker(
-                "inspect",
-                "-f",
-                "{{.State.Error}}",
-                stack.worker_name,
-                timeout=5,
-            ).stdout.strip()
-            if status == "exited" and "cannot join network namespace" in error:
-                # Docker can race a worker restart against the firewall's own
-                # restart and leave the worker exited without retrying. Once
-                # the firewall is healthy (waited for above), retry the start
-                # like the Docker/operator recovery path.
-                _docker("start", stack.worker_name, timeout=10)
-            return False
+                return False
+            return response.status_code == 200
 
         try:
             _wait_until(
@@ -921,6 +899,21 @@ def test_dev_rule_loss_fences_active_command_and_recovers(dev_stack: DevStack):
                 f"{exc}\nfw_state={fw_state.stdout!r} worker_state={worker_state.stdout!r}\n"
                 f"fw_logs={fw_logs.stderr[-2000:]!r}\nworker_logs={worker_logs.stderr[-2000:]!r}"
             ) from exc
+        fw_started_at = _docker(
+            "inspect",
+            "-f",
+            "{{.State.StartedAt}}",
+            stack.firewall_name,
+            check=True,
+        ).stdout.strip()
+        worker_started_at = _docker(
+            "inspect",
+            "-f",
+            "{{.State.StartedAt}}",
+            stack.worker_name,
+            check=True,
+        ).stdout.strip()
+        assert worker_started_at >= fw_started_at
         with httpx.Client(timeout=30) as client:
             with client.stream(
                 "POST",

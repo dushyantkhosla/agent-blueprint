@@ -25,6 +25,17 @@ Branch: `worker/ticket-07` (base `integration/skill-execution-worker` tip `27136
   egress interface from the Docker host gateway that fronts the loopback port
   mapping. All other default-drop/fail-closed firewall and lease behavior is
   unchanged; production rendered rules are unchanged when the option is unset.
+- **Restart-race coordination (prod + dev):** a lease loss keeps the worker
+  fenced and, after the fence settles, waits up to
+  `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` for the restarted firewall to
+  publish a fresh lease before exiting nonzero. Docker therefore restarts the
+  worker only while the firewall container is already running, avoiding its
+  non-retried `cannot join network namespace ... is restarting` start failure.
+  The worker never reopens commands in the stale namespace; if no fresh lease
+  appears within the timeout it still exits nonzero for fail-closed
+  restart/operator recovery. Both production and dev isolated rule-loss tests
+  now recover automatically with no test-side manual container start and assert
+  the restarted worker's start timestamp is not earlier than the firewall's.
 - Root `.env.example`, `README.md`, and `worker/README.md` document dev tokens,
   credentials, loopback port, dev networks/volumes/addresses, isolation from
   production, and reset paths. Production `docker-compose.yml` does not include
@@ -49,16 +60,18 @@ Branch: `worker/ticket-07` (base `integration/skill-execution-worker` tip `27136
 
 ## Results
 
-- Default worker suite: **211 passed, 11 skipped** (skips are the existing
+- Default worker suite: **212 passed, 11 skipped** (skips are the existing
   opt-in Docker suites plus the new opt-in `test_worker_dev_docker.py`).
-  Includes new `test_worker_dev_env_script.py` (dev token preflight fails
-  closed on missing/empty/shared tokens without leaking secrets; `dev.sh`
-  fails before Docker when dev token missing; host agent receives dev URL/token
-  and no production/dev credential values) and new firewall rule/config tests
-  (dev ingress rule only when configured, exact rule verification and tamper
-  rejection, production rules unchanged).
-- `tests/test_worker_dev_docker.py`: **2 passed** (also repeated full-file runs
-  to check restart behavior). Covers:
+  Includes new `test_worker_lease.py` coverage proving the worker stays fenced
+  and alive until a restarted firewall publishes a fresh lease, then exits
+  nonzero without reopening commands; new `test_worker_dev_env_script.py` (dev
+  token preflight fails closed on missing/empty/shared tokens without leaking
+  secrets; `dev.sh` fails before Docker when dev token missing; host agent
+  receives dev URL/token and no production/dev credential values); and new
+  firewall rule/config tests (dev ingress rule only when configured, exact
+  rule verification and tamper rejection, production rules unchanged).
+- `tests/test_worker_dev_docker.py`: **2 passed** (repeated 3 full-file runs
+  plus a final run; all passed without any test-side container restart). Covers:
   - Production compose config contains no dev services/networks/volumes and
     works without `WORKER_DEV_AUTH_TOKEN`; dev compose requires the dev token
     and renders distinct containers, images, internal/egress networks,
@@ -79,10 +92,13 @@ Branch: `worker/ticket-07` (base `integration/skill-execution-worker` tip `27136
     exist (no production worker resources).
   - Flushing the dev firewall rules causes lease loss, fences and stops an
     active detached command tree (artifacts stop growing), restarts firewall and
-    worker, and a new authenticated command succeeds after recovery.
-- Existing production firewall check: **2 passed, 1 skipped** (public egress
-  check gated by `WORKER_TEST_DOCKER_NETWORK=1`); production rules/hardening
-  unaffected.
+    worker automatically, verifies the worker restarted after the firewall
+    restart timestamp, and a new authenticated command succeeds after recovery.
+- Existing production firewall check: **2 passed, 1 skipped** in the full run
+  (public egress check gated by `WORKER_TEST_DOCKER_NETWORK=1`); its isolated
+  rule-loss recovery test also passed 3 repeated runs with no test-side manual
+  restart and the same worker-after-firewall restart ordering assertion.
+  Production rules/hardening unaffected.
 - App tests: **149 passed**; `svelte-check`: **0 errors, 0 warnings**.
 - Voice gateway: **227 passed**.
 
@@ -100,15 +116,18 @@ Branch: `worker/ticket-07` (base `integration/skill-execution-worker` tip `27136
   does not run a full `pnpm dev` with Vite or touch the long-running production
   stack (`lola`/`lola-*` were left untouched). `scripts/dev.sh` host behavior
   is covered by its shell-level tests with fake `docker`/`npm` commands.
-- Docker can race a worker restart against the firewall's own restart when both
-  containers restart together with `network_mode: service:worker-firewall-dev`:
-  Docker may fail the worker start with `cannot join network namespace ...
-  is restarting` and leave the worker exited. This was observed intermittently
-  in the dev rule-loss check; the test now detects that Docker error after the
-  firewall is healthy and retries `docker start` like the Docker/operator
-  recovery path. The underlying shared-network-namespace restart race also
-  applies to the existing production worker/firewall pair and was not changed
-  by this ticket.
+- The shared-network-namespace restart race was reproduced against Docker 29:
+  if the worker exits while the firewall container is restarting, Docker fails
+  the worker start with `cannot join network namespace ... is restarting` and
+  leaves it exited without retrying. The worker-side coordination above fixes
+  the single-failure path for both prod and dev without new containers or
+  topology changes. Residual caveat: if the firewall stays unavailable beyond
+  `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` (default 30s), the worker exits
+  nonzero by design and Docker could still race a later restart; if the
+  firewall never returns, operator intervention is required anyway. A network
+  namespace anchor or firewall in-place recovery would be alternative options
+  if arbitrary-duration firewall outages must also auto-recover without a
+  timeout, but either changes the current two-container/restart semantics.
 - Dev firewall binding assumes the loopback-published port's source address is
   the configured `WORKER_DEV_EGRESS_GATEWAY_IP` (observed on Linux Docker).
   Docker Desktop/other proxy implementations may present a different source

@@ -185,12 +185,22 @@ sidecar and runs `worker` with `network_mode: service:worker-firewall`:
   default 1s; `WORKER_FIREWALL_LEASE_MAX_AGE_SECONDS`, default 10s). A missing,
   stale, invalid, or failed lease fences the worker, sends a fence to the
   runner to cancel and verify cleanup of active command trees, rejects new
-  work, makes `/healthz` return 503, and exits nonzero; Docker's restart policy
-  restarts worker/firewall, and the worker becomes ready again only after
-  rejoining the current firewall network namespace and seeing a fresh verified
-  lease. An active HTTP stream interrupted by a firewall/worker restart can
-  end without a terminal event (uncertain); the agent reports
-  `worker_interrupted` and never retries automatically.
+  work, and makes `/healthz` return 503. After the fence settles, the
+  still-fenced worker waits up to `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` for
+  the restarted firewall to publish a fresh lease before exiting nonzero.
+  Waiting for that fresh lease keeps the stop/release order reliable: Docker
+  restarts the worker only once the firewall container is running again, so the
+  worker can join the current firewall network namespace instead of failing
+  start with Docker's `cannot join network namespace ... is restarting` error
+  (Docker does not retry that failed start). The worker remains fenced
+  throughout the wait and never reopens commands in the stale namespace; if no
+  fresh lease appears before the timeout it still exits nonzero for fail-closed
+  restart/operator recovery. Docker's restart policy restarts worker/firewall,
+  and the worker becomes ready again only after joining the current firewall
+  network namespace and seeing a fresh verified lease. An active HTTP stream
+  interrupted by a firewall/worker restart can end without a terminal event
+  (uncertain); the agent reports `worker_interrupted` and never retries
+  automatically.
 - Compose worker/firewall services use project-scoped volumes
   `worker_workspace`, `worker_home`, and `worker_firewall_lease` (no fixed
   global volume names). See root `.env.example` for all worker/firewall
@@ -341,7 +351,10 @@ container.
   lease path is a configuration error; a missing/stale/corrupt lease never
   opens the listener or accepts commands. `WORKER_FIREWALL_LEASE_PATH` is
   mounted read-only in production (and dev) and the sidecar clears it before
-  installing rules.
+  installing rules. `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` bounds both the
+  initial wait for a fresh lease before listening and the post-lease-loss wait
+  for a fresh lease from a restarted firewall before the fenced worker exits
+  nonzero for restart.
 - Firewall dev-only ingress option: `FIREWALL_LOOPBACK_FORWARD_SOURCE_IP`
   (optional, unset in production) must be a non-loopback IPv4 address; it adds
   the single rule accepting new TCP control-port connections on the egress
@@ -394,7 +407,8 @@ and `/exec` rejection when scratch, home, or artifacts is not writable),
 staging/artifacts visibility at the host path, and bin scripts on `PATH`.
 Lease tests cover atomic lease write/read validation/freshness, startup waiting
 without listening, stale/missing lease health and `/exec` fencing, lease-loss
-cancellation of active/detached command trees, and nonzero process exit;
+cancellation of active/detached command trees, staying fenced until a restarted
+firewall publishes a fresh lease before exit, and nonzero process exit;
 firewall unit tests cover config validation, rendered rules/order, kernel
 ruleset verification/tamper detection, and root token preflight.
 
@@ -416,7 +430,10 @@ separation (distinct containers/networks/volumes/mounts/tokens/credentials),
 loopback-only port binding and bearer auth (dev token accepted; missing/prod
 token rejected), shared host artifact visibility, firewall rules/lease
 verification, production compose not requiring dev vars, and rule-loss fencing
-plus recovery of the dev stack. Default tests in
+plus automatic recovery of the dev stack without any test-side manual container
+start (including verifying the worker restarted only after the firewall restart
+timestamp). The production firewall Docker check asserts the same recovery
+ordering. Default tests in
 `tests/test_worker_dev_env_script.py` verify the dev token preflight and
 `scripts/dev.sh` host-agent environment without Docker. On snap-confined Docker,
 set `WORKER_TEST_DOCKER_DIR` to a host path visible to the daemon.

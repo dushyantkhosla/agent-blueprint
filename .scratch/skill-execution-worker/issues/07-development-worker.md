@@ -18,3 +18,5 @@ Verified on 2026-12-27; see `docs/reports/issue-07-development-worker-smoke.md` 
 environment limitations (snap Docker `no-new-privileges` test override and `/tmp` path restriction,
 isolated dev-only containers, Docker restart race on shared network namespace, and Docker Desktop
 loopback-source caveat).
+
+Follow-up verification: replaced the dev test's manual Docker start retry with worker-side lease-restart coordination (the fenced worker waits for a fresh lease from the restarted firewall before exiting nonzero, bounded by `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS`). Isolated prod and dev rule-loss tests now recover automatically with no test-side restart and assert worker restarts after the firewall restart timestamp; see the updated smoke report.

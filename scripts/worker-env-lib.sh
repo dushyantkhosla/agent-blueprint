@@ -3,8 +3,10 @@
 # Matches Docker Compose .env parsing/interpolation: shell environment values
 # take precedence over the root .env; otherwise the last assignment in the
 # file is parsed with Compose quoting, escapes, comments, multiline values and
-# ${VAR}/$VAR interpolation. Unsupported or malformed syntax fails closed.
-# Values are never printed.
+# ${VAR}/$VAR interpolation. Unsupported or malformed syntax (including text
+# after a quoted value) fails closed. Values are never printed.
+# Host requirement: python3 (or python) is used for the parser; if neither is
+# available, env lookup and dev startup fail closed with a clear error.
 
 _worker_env_python() {
   local python_bin
@@ -22,7 +24,7 @@ import re
 import sys
 
 VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class DotenvError(Exception):
@@ -156,7 +158,7 @@ def _parse_double_quoted(raw, lines, line_index, lookup, start_line):
             continue
         char = raw[index]
         if char == '"':
-            return "".join(output), line_index
+            return "".join(output), line_index, raw[index + 1 :]
         if char == "\\":
             if index + 1 >= len(raw):
                 output.append("\\")
@@ -203,9 +205,17 @@ def _parse_single_quoted(raw, lines, line_index, start_line):
             continue
         char = raw[index]
         if char == "'":
-            return "".join(output), line_index
+            return "".join(output), line_index, raw[index + 1 :]
         output.append(char)
         index += 1
+
+
+def _validate_quoted_trailing(trailing, line_number):
+    rest = trailing.lstrip(" \t")
+    if rest and not rest.startswith("#"):
+        raise DotenvError(
+            f"line {line_number}: unsupported text after quoted value"
+        )
 
 
 def parse_dotenv(path):
@@ -244,12 +254,16 @@ def parse_dotenv(path):
         raw = stripped[equals + 1 :].lstrip(" \t")
         try:
             if raw.startswith("'"):
-                value, consumed = _parse_single_quoted(raw, lines, index - 1, start_line)
+                value, consumed, trailing = _parse_single_quoted(
+                    raw, lines, index - 1, start_line
+                )
+                _validate_quoted_trailing(trailing, start_line)
                 index = consumed + 1
             elif raw.startswith('"'):
-                value, consumed = _parse_double_quoted(
+                value, consumed, trailing = _parse_double_quoted(
                     raw, lines, index - 1, lookup, start_line
                 )
+                _validate_quoted_trailing(trailing, start_line)
                 index = consumed + 1
             else:
                 unquoted = _strip_unquoted_comment(raw)
@@ -332,6 +346,7 @@ load_dotenv_compose() {
   # not already set in the shell environment (Compose precedence). Values are
   # passed via a private NUL-delimited temp file, never evaluated as shell.
   local env_file="${1:-.env}" tmp key value
+  local shell_key_re='^[A-Za-z_][A-Za-z0-9_]*$'
   [ -f "$env_file" ] || return 0
   tmp="$(mktemp "${TMPDIR:-/tmp}/worker-env.XXXXXX")" || return 2
   if ! _worker_env_python export "$env_file" > "$tmp"; then
@@ -339,6 +354,11 @@ load_dotenv_compose() {
     return 2
   fi
   while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    # Bash cannot export names like A-B/A.B/1KEY; leave those Compose-valid
+    # entries for Compose itself to read from .env.
+    if [[ ! "$key" =~ $shell_key_re ]]; then
+      continue
+    fi
     if [ "${!key+x}" != "x" ]; then
       export "$key=$value"
     fi

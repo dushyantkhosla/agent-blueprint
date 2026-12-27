@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 from contextlib import suppress
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
-from conftest import AUTH_HEADERS, TOKEN, run_worker_entrypoint, fresh_lease_env
+from conftest import AUTH_HEADERS, TOKEN, collect_ndjson, run_worker_entrypoint, fresh_lease_env
 
 
 @pytest.mark.asyncio
@@ -418,10 +420,11 @@ def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp
             process.wait(timeout=5)
 
 
-def _make_exec_request(body: dict) -> object:
+def _make_exec_request(body: dict, *, disconnect: bool = False) -> object:
     from starlette.requests import Request
 
     sent = False
+    never = asyncio.Event()
 
     async def receive():
         nonlocal sent
@@ -432,7 +435,9 @@ def _make_exec_request(body: dict) -> object:
                 "body": json.dumps(body).encode("utf-8"),
                 "more_body": False,
             }
-        return {"type": "http.disconnect"}
+        if disconnect:
+            return {"type": "http.disconnect"}
+        await never.wait()
 
     return Request(
         {
@@ -617,5 +622,203 @@ async def test_execute_failure_during_prefetch_releases_slot(tmp_path):
         response = await endpoint(_make_exec_request({"command": "true"}))
         assert response.status_code == 503
         assert json.loads(response.body)["error"]["code"] == "fenced"
+    finally:
+        await running.stop()
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def _wait_for_pid_file(path, timeout: float = 3.0) -> int:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if path.exists():
+            text = path.read_text().strip()
+            if text:
+                return int(text)
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"pid file {path} was not written")
+
+
+async def _wait_for_pid_dead(pid: int, timeout: float = 3.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if not _pid_is_alive(pid):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"process {pid} survived")
+
+
+def _raw_exec_request(port: int, body: dict) -> bytes:
+    payload = json.dumps(body).encode("utf-8")
+    return (
+        b"POST /exec HTTP/1.1\r\n"
+        + f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
+        + f"Authorization: {AUTH_HEADERS['Authorization']}\r\n".encode("ascii")
+        + b"Content-Type: application/json\r\n"
+        + f"Content-Length: {len(payload)}\r\n".encode("ascii")
+        + b"Connection: close\r\n\r\n"
+        + payload
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_tcp_disconnect_during_delayed_prefetch_releases_slot_without_start(
+    tmp_path,
+):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    release = asyncio.Event()
+    try:
+        entered = asyncio.Event()
+        closed = asyncio.Event()
+        marker = tmp_path / "disconnect-delayed-marker"
+
+        async def delayed(_request, control=None):
+            entered.set()
+            try:
+                await release.wait()
+                marker.write_text("started")
+                yield {"type": "started"}
+                yield {"type": "exit", "exit_code": 0}
+            finally:
+                closed.set()
+
+        running.app.state.runtime.runner.execute = delayed
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        await loop.sock_connect(sock, (parsed.hostname or "127.0.0.1", port))
+        await loop.sock_sendall(sock, _raw_exec_request(port, {"command": "true"}))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        sock.close()
+        await asyncio.wait_for(closed.wait(), timeout=2)
+        assert not marker.exists()
+
+        async def reject(_request, control=None):
+            yield {"type": "error", "code": "fenced", "message": "fenced"}
+
+        running.app.state.runtime.runner.execute = reject
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            second = await client.post(
+                "/exec", headers=AUTH_HEADERS, json={"command": "true"}
+            )
+        assert second.status_code == 503
+        assert second.json()["error"]["code"] == "fenced"
+        assert not marker.exists()
+    finally:
+        release.set()
+        await running.stop()
+
+
+@pytest.mark.asyncio
+async def test_stalled_http_reader_enforces_redacted_output_limit_and_frees_slot(
+    tmp_path,
+):
+    from conftest import make_config, start_worker
+
+    cap = 256 * 1024
+    running = await start_worker(
+        make_config(
+            tmp_path,
+            max_concurrency=1,
+            queue_timeout_seconds=0,
+            max_output_bytes=cap,
+            default_timeout_seconds=10.0,
+            max_timeout_seconds=20.0,
+            terminate_grace_seconds=0.2,
+            cleanup_verify_timeout_seconds=1.0,
+        )
+    )
+    sock = None
+    try:
+        parsed = urlsplit(running.url)
+        port = parsed.port or 80
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.setblocking(False)
+        await loop.sock_connect(sock, (parsed.hostname or "127.0.0.1", port))
+        pid_path = tmp_path / "stalled-volume.pid"
+        command = f"echo $$ > {pid_path}; yes X"
+        await loop.sock_sendall(sock, _raw_exec_request(port, {"command": command}))
+        pid = await _wait_for_pid_file(pid_path)
+        # The HTTP reader has not consumed the response; output limit must
+        # still terminate the command and release the slot independently.
+        await _wait_for_pid_dead(pid, timeout=5)
+
+        deadline = asyncio.get_running_loop().time() + 5
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            while True:
+                async with client.stream(
+                    "POST",
+                    "/exec",
+                    headers=AUTH_HEADERS,
+                    json={"command": "printf 'next\n'"},
+                ) as second:
+                    if second.status_code == 503:
+                        body = await second.aread()
+                        if json.loads(body)["error"]["code"] == "busy":
+                            assert asyncio.get_running_loop().time() < deadline
+                            await asyncio.sleep(0.05)
+                            continue
+                        raise AssertionError(body)
+                    assert second.status_code == 200
+                    events, _ = await collect_ndjson(second)
+                    break
+        assert "".join(
+            event["data"] for event in events if event.get("type") == "output"
+        ) == "next\n"
+        assert [event for event in events if event.get("type") in {"exit", "error"}] == [
+            {"type": "exit", "exit_code": 0}
+        ]
+    finally:
+        if sock is not None:
+            sock.close()
+        await running.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["shutdown", "cleanup_failed"])
+async def test_post_spawn_cancel_terminal_without_started_is_not_http_503(
+    tmp_path, code
+):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(
+        make_config(tmp_path, max_concurrency=1, queue_timeout_seconds=0)
+    )
+    try:
+        async def cancel_after_delivery(_request, control=None):
+            yield {"type": "error", "code": code, "message": "cancelled"}
+
+        running.app.state.runtime.runner.execute = cancel_after_delivery
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            async with client.stream(
+                "POST",
+                "/exec",
+                headers=AUTH_HEADERS,
+                json={"command": "true"},
+            ) as response:
+                assert response.status_code == 200
+                assert response.headers["content-type"].startswith(
+                    "application/x-ndjson"
+                )
+                events, _ = await collect_ndjson(response)
+        assert events == [
+            {"type": "error", "code": code, "message": "cancelled"}
+        ]
     finally:
         await running.stop()

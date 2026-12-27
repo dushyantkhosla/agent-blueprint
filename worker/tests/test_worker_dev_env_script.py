@@ -442,3 +442,29 @@ def test_dev_script_honors_dotenv_interpolation_and_multiline_credentials(tmp_pa
     assert compose_env.get("WORKER_DEV_AUTH_TOKEN") == expected_dev
     assert f"WORKER_DEV_CREDENTIALS=multi\nline-{PWA_SECRET}\n" in compose_text
     assert PWA_SECRET not in result.stdout + result.stderr
+
+
+def test_dev_script_tolerates_compose_valid_non_shell_key_names(tmp_path):
+    env_text = (
+        f"PWA_AUTH_TOKEN={PWA_SECRET}\n"
+        "WORKER_AUTH_TOKEN=prod-token\n"
+        "WORKER_DEV_AUTH_TOKEN=dev-token\n"
+        "DASH-KEY=hyphen\n"
+        "DOT.KEY=dot\n"
+        "1DIGIT=digit\n"
+    )
+    project, _ = _dev_project(tmp_path, env_text)
+    bin_dir, docker_log, env_out = _fake_commands(tmp_path, project)
+    result = subprocess.run(
+        ["bash", str(project / "scripts" / "dev.sh")],
+        env={
+            **{key: value for key, value in os.environ.items() if key not in TOKEN_ENV_KEYS},
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert PWA_SECRET not in result.stdout + result.stderr
+    assert docker_log.exists()

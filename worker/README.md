@@ -244,6 +244,13 @@ production worker stack:
   touched) fails closed with a clear message instead of reusing production
   credentials. `WORKER_DEV_CREDENTIALS` supplies optional dev-only
   worker-scoped credentials and is passed to `worker-dev` only.
+- Env parsing: `scripts/dev.sh` and the worker token preflight scripts parse
+  root `.env` through `scripts/worker-env-lib.sh`, which requires host
+  `python3` (or `python`) and follows Compose quoting/interpolation/precedence.
+  It fails closed on malformed or unsupported syntax, including trailing text
+  after a quoted value. Keys that are valid in Compose but not in bash (for
+  example `A-B`, `A.B`, leading digits) are parsed for checks but not exported
+  into the host dev shell; Compose reads those directly from `.env`.
 - Host dev agent: `scripts/dev.sh` hands the host Node process
   `WORKER_URL=http://127.0.0.1:<WORKER_DEV_PORT>` and
   `WORKER_AUTH_TOKEN=<dev token>`; production token/credentials and dev

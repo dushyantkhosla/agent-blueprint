@@ -31,6 +31,13 @@ CANCEL_ERROR_CODES = {
     "shutdown": ("shutdown", "worker is shutting down"),
     "fence": ("cleanup_failed", "worker fenced; command was terminated"),
 }
+# Before a command process exists, a fence/shutdown is a definitely-not-started
+# rejection (the server turns these codes into HTTP 503). After spawn, the
+# existing terminal codes keep the outcome classified as uncertain/no-start.
+PRE_START_CANCEL_ERROR_CODES = {
+    "shutdown": ("shutting_down", "worker is shutting down"),
+    "fence": ("fenced", "worker is fenced"),
+}
 
 
 class CommandSupervisor:
@@ -235,7 +242,7 @@ class CommandSupervisor:
         self._consume_buffered_control()
         self._drain_stdin()
         if self._cancel_reason is not None:
-            await self._emit_cancel_error(self._cancel_reason)
+            await self._emit_pre_start_cancel_error(self._cancel_reason)
             return 0
         loop.add_reader(0, self._on_stdin_readable)
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -245,7 +252,7 @@ class CommandSupervisor:
         try:
             self._drain_stdin()
             if self._cancel_reason is not None:
-                await self._emit_cancel_error(self._cancel_reason)
+                await self._emit_pre_start_cancel_error(self._cancel_reason)
                 return 0
             try:
                 self.proc = await asyncio.create_subprocess_exec(
@@ -349,6 +356,13 @@ class CommandSupervisor:
     async def _emit_cancel_error(self, reason: str) -> None:
         code, message = CANCEL_ERROR_CODES.get(
             reason, ("internal_error", "internal worker error")
+        )
+        await self.emit({"type": "error", "code": code, "message": message})
+
+    async def _emit_pre_start_cancel_error(self, reason: str) -> None:
+        code, message = PRE_START_CANCEL_ERROR_CODES.get(
+            reason,
+            CANCEL_ERROR_CODES.get(reason, ("internal_error", "internal worker error")),
         )
         await self.emit({"type": "error", "code": code, "message": message})
 

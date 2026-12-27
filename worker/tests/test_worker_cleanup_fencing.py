@@ -658,11 +658,14 @@ async def test_entrypoint_sigterm_cleans_active_tree_and_exits_cleanly(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "reason,expected_code",
-    [("shutdown", "shutdown"), ("fence", "cleanup_failed")],
+    "reason,expected_code,expected_message",
+    [
+        ("shutdown", "shutting_down", "worker is shutting down"),
+        ("fence", "fenced", "worker is fenced"),
+    ],
 )
 def test_supervisor_does_not_spawn_after_buffered_cancel(
-    tmp_path, reason, expected_code
+    tmp_path, reason, expected_code, expected_message
 ):
     marker = tmp_path / f"{reason}-must-not-run"
     request = {
@@ -699,7 +702,7 @@ def test_supervisor_does_not_spawn_after_buffered_cancel(
         {
             "type": "error",
             "code": expected_code,
-            "message": "worker is shutting down" if reason == "shutdown" else "worker fenced; command was terminated",
+            "message": expected_message,
         }
     ]
     assert not marker.exists()

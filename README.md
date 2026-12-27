@@ -55,6 +55,13 @@ gateway service running — text chat works without it.
 ## Quickstart
 
 Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
+`pnpm deploy` token preflight and `pnpm dev` `.env` loading use host `python3`
+(or `python`) to parse root `.env` with Docker Compose semantics; if neither is
+available they fail closed with a clear error. The parser also fails closed on
+unsupported or malformed `.env` syntax (including trailing text after a quoted
+value). Compose-valid key names that are not valid bash identifiers (`A-B`,
+`A.B`, leading digits) are parsed for checks, while `scripts/dev.sh` leaves
+those names for Compose itself to read from `.env`.
 
 ```bash
 # Preferred: on first run, deploy creates .env from .env.example and prompts

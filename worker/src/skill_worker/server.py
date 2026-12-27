@@ -6,12 +6,13 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from skill_worker.config import (
     ConfigError,
@@ -163,109 +164,210 @@ class CommandStreamingResponse(StreamingResponse):
                     self._lease.release()
 
 
-async def stream_command_response(
-    config: WorkerConfig,
-    *,
-    events: AsyncIterator[dict[str, Any]] | None,
-    first_event: dict[str, Any] | None,
-    prefetch_error: bool,
-    control: CommandControl,
-) -> AsyncIterator[bytes]:
-    token_redactor = StreamRedactor([config.auth_token])
-    output_bytes = 0
-    output_limited = False
-    terminal_sent = False
-
-    async def emit_text(text: str) -> list[bytes]:
-        nonlocal output_bytes, output_limited
-        if not text or output_limited:
-            return []
-        encoded_size = len(text.encode("utf-8"))
-        remaining = config.max_output_bytes - output_bytes
-        if encoded_size <= remaining:
-            output_bytes += encoded_size
-            return output_event_lines(text)
-        prefix = take_utf8_prefix(text, remaining)
-        output_bytes += len(prefix.encode("utf-8"))
-        output_limited = True
-        await control.cancel("output_limit")
-        return output_event_lines(prefix) if prefix else []
-
-    async def handle_event(event: dict[str, Any]) -> list[bytes]:
-        nonlocal terminal_sent
-        event_type = event.get("type")
-        if event_type == "output":
-            data = event.get("data")
-            if not isinstance(data, str) or output_limited:
-                return []
-            return await emit_text(token_redactor.feed(data))
-        if event_type in {"exit", "error"}:
-            lines: list[bytes] = []
-            if output_limited:
-                token_redactor.flush()
-            else:
-                lines.extend(await emit_text(token_redactor.flush()))
-            terminal_event = event
-            if output_limited and not (
-                event_type == "error" and event.get("code") == "cleanup_failed"
-            ):
-                terminal_event = {
-                    "type": "error",
-                    "code": "output_limit",
-                    "message": "command output exceeded limit",
-                }
-            lines.append(encode_event(terminal_event))
-            terminal_sent = True
-            return lines
-        if event_type in {"started", "heartbeat"}:
-            return [encode_event(event)]
-        return []
-
+async def _wait_for_http_disconnect(receive) -> None:
     try:
-        if prefetch_error:
-            terminal_sent = True
-            yield encode_event(
-                {
-                    "type": "error",
-                    "code": "internal_error",
-                    "message": "internal worker error",
-                }
-            )
-            return
-        if first_event is not None:
-            for line in await handle_event(first_event):
-                yield line
-            if terminal_sent:
+        while True:
+            message = await receive()
+            if not isinstance(message, dict):
                 return
-        if events is not None:
-            async for raw_event in events:
-                if not isinstance(raw_event, dict):
-                    continue
-                for line in await handle_event(raw_event):
-                    yield line
-                if terminal_sent:
-                    return
-        # Stream ended without a terminal event: the runner/connection was
-        # lost, so the caller must treat the outcome as uncertain. Do not
-        # synthesize a terminal event and do not leak a partially buffered
-        # secret prefix.
+            if message.get("type") == "http.disconnect":
+                return
     except asyncio.CancelledError:
         raise
     except Exception:
-        if not terminal_sent:
-            terminal_sent = True
-            yield encode_event(
-                {
-                    "type": "error",
-                    "code": "internal_error",
-                    "message": "internal worker error",
-                }
-            )
-    finally:
-        if events is not None:
-            with suppress(Exception):
-                await events.aclose()
+        # A failed receive means the client connection is gone.
+        return
 
+
+class CommandResponsePump:
+    """Consume runner events independently of HTTP backpressure.
+
+    Applies final output redaction and the output cap in a background task,
+    buffering only bounded, already-redacted output until the HTTP response
+    reads it. Stalled HTTP clients therefore cannot grow the runner IPC queue
+    or keep a high-volume command alive past its output limit.
+    """
+
+    HEARTBEAT_LINE = encode_event({"type": "heartbeat"})
+    INTERNAL_ERROR_LINE = encode_event(
+        {
+            "type": "error",
+            "code": "internal_error",
+            "message": "internal worker error",
+        }
+    )
+
+    def __init__(
+        self,
+        config: WorkerConfig,
+        *,
+        events: _CloseOnceIterator | None,
+        first_event: dict[str, Any] | None,
+        prefetch_error: bool,
+        control: CommandControl,
+        lease: SlotLease,
+    ) -> None:
+        self._config = config
+        self._events = events
+        self._first_event = first_event
+        self._prefetch_error = prefetch_error
+        self._control = control
+        self._lease = lease
+        self._items: deque[bytes | str] = deque()
+        self._wake = asyncio.Event()
+        self._done = False
+        self._closed = False
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    def _append_line(self, line: bytes) -> None:
+        if line == self.HEARTBEAT_LINE and self._items and self._items[-1] == line:
+            return
+        self._items.append(line)
+        self._wake.set()
+
+    def _append_output(self, text: str) -> None:
+        if not text:
+            return
+        if (
+            self._items
+            and isinstance(self._items[-1], str)
+            and len(self._items[-1]) < 32 * 1024
+        ):
+            self._items[-1] += text
+        else:
+            self._items.append(text)
+        self._wake.set()
+
+    def _finish(self) -> None:
+        self._done = True
+        self._wake.set()
+
+    async def _next_item(self) -> bytes | str | None:
+        while not self._items and not self._done:
+            self._wake.clear()
+            await self._wake.wait()
+        if self._items:
+            return self._items.popleft()
+        return None
+
+    async def _run(self) -> None:
+        token_redactor = StreamRedactor([self._config.auth_token])
+        output_bytes = 0
+        output_limited = False
+        terminal_sent = False
+
+        async def emit_text(text: str) -> None:
+            nonlocal output_bytes, output_limited
+            if not text or output_limited:
+                return
+            encoded_size = len(text.encode("utf-8"))
+            remaining = self._config.max_output_bytes - output_bytes
+            if encoded_size <= remaining:
+                output_bytes += encoded_size
+                self._append_output(text)
+                return
+            prefix = take_utf8_prefix(text, remaining)
+            output_bytes += len(prefix.encode("utf-8"))
+            output_limited = True
+            await self._control.cancel("output_limit")
+            self._append_output(prefix)
+
+        async def handle_event(event: dict[str, Any]) -> None:
+            nonlocal terminal_sent
+            event_type = event.get("type")
+            if event_type == "output":
+                data = event.get("data")
+                if not isinstance(data, str) or output_limited:
+                    return
+                await emit_text(token_redactor.feed(data))
+                return
+            if event_type in {"exit", "error"}:
+                if output_limited:
+                    token_redactor.flush()
+                else:
+                    await emit_text(token_redactor.flush())
+                terminal_event = event
+                if output_limited and not (
+                    event_type == "error" and event.get("code") == "cleanup_failed"
+                ):
+                    terminal_event = {
+                        "type": "error",
+                        "code": "output_limit",
+                        "message": "command output exceeded limit",
+                    }
+                self._append_line(encode_event(terminal_event))
+                terminal_sent = True
+                return
+            if event_type in {"started", "heartbeat"}:
+                self._append_line(encode_event(event))
+
+        try:
+            if self._prefetch_error:
+                terminal_sent = True
+                self._append_line(self.INTERNAL_ERROR_LINE)
+                return
+            if self._first_event is not None:
+                await handle_event(self._first_event)
+                if terminal_sent:
+                    return
+            if self._events is not None:
+                async for raw_event in self._events:
+                    if not isinstance(raw_event, dict):
+                        continue
+                    await handle_event(raw_event)
+                    if terminal_sent:
+                        return
+            # Stream ended without a terminal event: the runner/connection was
+            # lost, so the caller must treat the outcome as uncertain. Do not
+            # synthesize a terminal event and do not leak a partially buffered
+            # secret prefix.
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not terminal_sent:
+                terminal_sent = True
+                self._append_line(self.INTERNAL_ERROR_LINE)
+        finally:
+            try:
+                if self._events is not None:
+                    with suppress(asyncio.CancelledError, Exception):
+                        await self._events.aclose()
+            finally:
+                self._finish()
+                self._lease.release()
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        try:
+            while True:
+                item = await self._next_item()
+                if item is None:
+                    return
+                if isinstance(item, str):
+                    for line in output_event_lines(item):
+                        yield line
+                else:
+                    yield item
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        if self._events is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await self._events.aclose()
+        self._lease.release()
 
 class WorkerRuntime:
     """Worker lifecycle flags, fencing, shutdown and runner supervision."""
@@ -712,14 +814,54 @@ def create_app(
         control = CommandControl()
         events: _CloseOnceIterator | None = None
         lease_owned = True
+        disconnect_task: asyncio.Task[None] | None = None
+        first_task: asyncio.Task[dict[str, Any]] | None = None
         try:
+            try:
+                disconnected = await request.is_disconnected()
+            except Exception:
+                disconnected = False
+            if disconnected:
+                lease.release()
+                lease_owned = False
+                return Response(status_code=499)
             events = _CloseOnceIterator(
                 runtime.runner.execute(exec_request, control=control)
             )
             first_event: dict[str, Any] | None = None
             prefetch_error = False
+            disconnect_task = asyncio.create_task(
+                _wait_for_http_disconnect(request.receive)
+            )
+            first_task = asyncio.create_task(anext(events))
             try:
-                first_event = await anext(events)
+                done, _ = await asyncio.wait(
+                    {first_task, disconnect_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            except BaseException:
+                for task in (first_task, disconnect_task):
+                    if not task.done():
+                        task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.gather(
+                        first_task, disconnect_task, return_exceptions=True
+                    )
+                raise
+            if disconnect_task in done:
+                if not first_task.done():
+                    first_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await first_task
+                await events.aclose()
+                lease.release()
+                lease_owned = False
+                return Response(status_code=499)
+            disconnect_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await disconnect_task
+            try:
+                first_event = first_task.result()
             except StopAsyncIteration:
                 first_event = None
             except asyncio.CancelledError:
@@ -747,21 +889,36 @@ def create_app(
                     message if isinstance(message, str) and message else code,
                 )
 
-            response = CommandStreamingResponse(
-                stream_command_response(
-                    config,
-                    events=events,
-                    first_event=first_event,
-                    prefetch_error=prefetch_error,
-                    control=control,
-                ),
-                lease,
-                on_close=events.aclose if events is not None else None,
-                media_type="application/x-ndjson",
+            pump = CommandResponsePump(
+                config,
+                events=events,
+                first_event=first_event,
+                prefetch_error=prefetch_error,
+                control=control,
+                lease=lease,
             )
+            pump.start()
+            try:
+                response = CommandStreamingResponse(
+                    pump.stream(),
+                    lease,
+                    on_close=pump.aclose,
+                    media_type="application/x-ndjson",
+                )
+            except BaseException:
+                await pump.aclose()
+                raise
             lease_owned = False
             return response
         except BaseException:
+            if disconnect_task is not None and not disconnect_task.done():
+                disconnect_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await disconnect_task
+            if first_task is not None and not first_task.done():
+                first_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await first_task
             if events is not None:
                 await events.aclose()
             if lease_owned:

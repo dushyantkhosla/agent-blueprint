@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from skill_worker.config import ConfigError, WorkerConfig, config_from_env
+
+
+def test_config_defaults_match_worker_contract():
+    config = config_from_env({"WORKER_AUTH_TOKEN": "worker-token"})
+
+    assert isinstance(config, WorkerConfig)
+    assert config.auth_token == "worker-token"
+    assert config.workspace_root == Path("/workspace")
+    assert config.home_dir == Path("/home/worker")
+    assert config.default_timeout_seconds == 300.0
+    assert config.max_timeout_seconds == 3600.0
+    assert config.max_concurrency == 1
+    assert config.queue_timeout_seconds == 5.0
+    assert config.max_output_bytes == 16 * 1024 * 1024
+    assert config.heartbeat_seconds == 10.0
+    assert config.terminate_grace_seconds == 2.0
+    assert config.host == "0.0.0.0"
+    assert config.port == 8787
+    assert config.tz == "UTC"
+
+
+def test_config_reads_environment_overrides():
+    config = config_from_env(
+        {
+            "WORKER_AUTH_TOKEN": "worker-token",
+            "WORKER_WORKSPACE_ROOT": "/srv/workspace",
+            "WORKER_HOME_DIR": "/srv/home",
+            "WORKER_DEFAULT_TIMEOUT_SECONDS": "12.5",
+            "WORKER_MAX_TIMEOUT_SECONDS": "60",
+            "WORKER_MAX_CONCURRENCY": "3",
+            "WORKER_QUEUE_TIMEOUT_SECONDS": "0",
+            "WORKER_MAX_OUTPUT_BYTES": "4096",
+            "WORKER_HEARTBEAT_SECONDS": "1.5",
+            "WORKER_TERMINATE_GRACE_SECONDS": "0.5",
+            "WORKER_HOST": "127.0.0.1",
+            "WORKER_PORT": "9000",
+            "WORKER_TZ": "Europe/London",
+        }
+    )
+
+    assert config.workspace_root == Path("/srv/workspace")
+    assert config.home_dir == Path("/srv/home")
+    assert config.default_timeout_seconds == 12.5
+    assert config.max_timeout_seconds == 60.0
+    assert config.max_concurrency == 3
+    assert config.queue_timeout_seconds == 0.0
+    assert config.max_output_bytes == 4096
+    assert config.heartbeat_seconds == 1.5
+    assert config.terminate_grace_seconds == 0.5
+    assert config.host == "127.0.0.1"
+    assert config.port == 9000
+    assert config.tz == "Europe/London"
+
+
+@pytest.mark.parametrize("env", [{}, {"WORKER_AUTH_TOKEN": ""}, {"WORKER_AUTH_TOKEN": "  "}])
+def test_config_requires_non_empty_worker_token(env):
+    with pytest.raises(ConfigError, match="WORKER_AUTH_TOKEN"):
+        config_from_env(env)
+
+
+def test_config_rejects_worker_token_equal_to_pwa_token():
+    with pytest.raises(ConfigError, match="distinct"):
+        config_from_env(
+            {"WORKER_AUTH_TOKEN": "same-token", "PWA_AUTH_TOKEN": "same-token"}
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"WORKER_DEFAULT_TIMEOUT_SECONDS": "not-a-number"},
+        {"WORKER_DEFAULT_TIMEOUT_SECONDS": "0"},
+        {"WORKER_DEFAULT_TIMEOUT_SECONDS": "100", "WORKER_MAX_TIMEOUT_SECONDS": "10"},
+        {"WORKER_MAX_CONCURRENCY": "0"},
+        {"WORKER_MAX_OUTPUT_BYTES": "0"},
+        {"WORKER_HEARTBEAT_SECONDS": "-1"},
+        {"WORKER_PORT": "70000"},
+        {"WORKER_MAX_TIMEOUT_SECONDS": "nan"},
+    ],
+)
+def test_config_rejects_invalid_values(overrides):
+    env = {"WORKER_AUTH_TOKEN": "worker-token", **overrides}
+    with pytest.raises(ConfigError):
+        config_from_env(env)

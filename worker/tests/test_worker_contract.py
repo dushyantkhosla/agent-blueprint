@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import socket
+
+import httpx
+import pytest
+
+from conftest import AUTH_HEADERS, TOKEN, run_worker_entrypoint
+
+
+@pytest.mark.asyncio
+async def test_healthz_is_ready_without_leaking_configuration(client: httpx.AsyncClient):
+    response = await client.get("/healthz")
+
+    assert response.status_code == 200
+    assert TOKEN not in response.text
+    assert "worker-test-secret" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_missing_bearer_token_is_rejected_before_execution(
+    client: httpx.AsyncClient, tmp_path
+):
+    marker = tmp_path / "should-not-exist"
+    response = await client.post(
+        "/exec",
+        json={"command": f"touch {marker.name}"},
+    )
+
+    assert response.status_code == 401
+    payload = response.json()
+    assert payload["error"]["code"] == "unauthorized"
+    assert isinstance(payload["error"]["message"], str) and payload["error"]["message"]
+    assert not marker.exists()
+    assert TOKEN not in response.text
+
+
+@pytest.mark.asyncio
+async def test_wrong_bearer_token_is_rejected_without_exposing_secrets(
+    client: httpx.AsyncClient, tmp_path
+):
+    marker = tmp_path / "wrong-token-marker"
+    response = await client.post(
+        "/exec",
+        headers={"Authorization": "Bearer definitely-not-the-token"},
+        json={"command": f"touch {marker.name}"},
+    )
+
+    assert response.status_code == 401
+    payload = response.json()
+    assert payload["error"]["code"] == "unauthorized"
+    assert not marker.exists()
+    assert TOKEN not in response.text
+
+
+@pytest.mark.asyncio
+async def test_malformed_authorization_header_is_rejected(
+    client: httpx.AsyncClient, tmp_path
+):
+    marker = tmp_path / "malformed-auth-marker"
+    response = await client.post(
+        "/exec",
+        headers={"Authorization": f"Basic {TOKEN}"},
+        json={"command": f"touch {marker.name}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_valid_bearer_auth_is_accepted(client: httpx.AsyncClient):
+    async with client.stream(
+        "POST",
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": "true"},
+    ) as response:
+        assert response.status_code == 200
+
+
+@pytest.mark.parametrize("token_value", [None, "", "   "])
+def test_missing_or_empty_worker_token_refuses_to_start_and_listen(
+    token_value: str | None,
+):
+    returncode, stdout, stderr = run_worker_entrypoint(
+        {"WORKER_AUTH_TOKEN": token_value}
+    )
+
+    assert returncode != 0
+    assert stdout == ""
+    assert "WORKER_AUTH_TOKEN" in stderr
+
+
+def test_worker_entrypoint_does_not_listen_when_token_is_missing():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    returncode, _, _ = run_worker_entrypoint(
+        {"WORKER_AUTH_TOKEN": "", "WORKER_PORT": str(port)}
+    )
+    assert returncode != 0
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(0.5)
+    try:
+        with pytest.raises(OSError):
+            probe.connect(("127.0.0.1", port))
+    finally:
+        probe.close()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"command": ""},
+        {"command": "   \x00"},
+        {"command": 123},
+        {"command": None},
+        {"command": "a" * (32 * 1024 + 1)},
+        {"command": "true", "env": {"SECRET": "x"}},
+        {"command": "true", "extra": "value"},
+        [],
+        "true",
+        None,
+    ],
+)
+async def test_invalid_request_shapes_are_rejected_before_spawn(
+    client: httpx.AsyncClient, tmp_path, body
+):
+    marker = tmp_path / "invalid-request-marker"
+    if marker.exists():
+        marker.unlink()
+    if isinstance(body, dict):
+        payload = {"command": f"touch {marker.name}", **body}
+        response = await client.post("/exec", headers=AUTH_HEADERS, json=payload)
+    else:
+        response = await client.post(
+            "/exec",
+            headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+            content=__import__("json").dumps(body).encode(),
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b"{",
+        b"",
+        b"\xff\xfe",
+        b'{"command":"true"} trailing',
+        b'{"command":"true","timeout":NaN}',
+        b'{"command":"true","timeout":Infinity}',
+    ],
+)
+async def test_malformed_json_is_rejected_before_spawn(
+    client: httpx.AsyncClient, raw_body: bytes
+):
+    response = await client.post(
+        "/exec",
+        headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+        content=raw_body,
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_oversized_body_is_rejected_before_spawn(client: httpx.AsyncClient):
+    body = b'{"command":"true","padding":"' + b"x" * (64 * 1024) + b'"}'
+    response = await client.post(
+        "/exec",
+        headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+        content=body,
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "request_too_large"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cwd_value",
+    [
+        123,
+        None,
+        "a" * 4097,
+        "bad\x00path",
+        "/etc",
+        "../",
+        "does-not-exist",
+        "file.txt",
+        "/tmp/definitely-outside-workspace",
+    ],
+)
+async def test_invalid_cwd_is_rejected_before_spawn(
+    client: httpx.AsyncClient, tmp_path, cwd_value
+):
+    (tmp_path / "file.txt").write_text("not a directory")
+    marker = tmp_path / "invalid-cwd-marker"
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": f"touch {marker.name}", "cwd": cwd_value},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_cwd"
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_cwd_symlink_escape_is_rejected_before_spawn(
+    client: httpx.AsyncClient, tmp_path
+):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir(exist_ok=True)
+    escape = tmp_path / "escape-link"
+    escape.symlink_to(outside, target_is_directory=True)
+    marker = tmp_path / "symlink-escape-marker"
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": f"touch {marker.name}", "cwd": "escape-link"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_cwd"
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timeout_value",
+    [
+        0,
+        -1,
+        -0.5,
+        10.001,
+        "5",
+        True,
+        None,
+        [1],
+    ],
+)
+async def test_invalid_timeout_is_rejected_before_spawn(
+    client: httpx.AsyncClient, tmp_path, timeout_value
+):
+    marker = tmp_path / "invalid-timeout-marker"
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": f"touch {marker.name}", "timeout": timeout_value},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_timeout"
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_exec_accepts_valid_request_without_unknown_fields(
+    client: httpx.AsyncClient,
+):
+    async with client.stream(
+        "POST",
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": "true", "cwd": ".", "timeout": 5},
+    ) as response:
+        assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_healthz_reports_not_ready_without_details(tmp_path):
+    from conftest import make_config, start_worker
+
+    running = await start_worker(make_config(tmp_path), health_check=lambda: False)
+    try:
+        async with httpx.AsyncClient(base_url=running.url, timeout=5) as client:
+            response = await client.get("/healthz")
+    finally:
+        await running.stop()
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "not_ready"}
+    assert TOKEN not in response.text
+
+
+@pytest.mark.asyncio
+async def test_fenced_worker_rejects_new_work_and_is_not_healthy(
+    worker, client: httpx.AsyncClient, tmp_path
+):
+    worker.app.state.runtime.fenced = True
+    marker = tmp_path / "fenced-marker"
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": f"touch {marker.name}"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "fenced"
+    assert not marker.exists()
+    assert (await client.get("/healthz")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_shutting_down_worker_rejects_new_work_and_is_not_healthy(
+    worker, client: httpx.AsyncClient, tmp_path
+):
+    worker.app.state.runtime.shutting_down = True
+    marker = tmp_path / "shutdown-marker"
+    response = await client.post(
+        "/exec",
+        headers=AUTH_HEADERS,
+        json={"command": f"touch {marker.name}"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "shutting_down"
+    assert not marker.exists()
+    assert (await client.get("/healthz")).status_code == 503
+
+
+def test_worker_entrypoint_listens_authenticates_and_stops_with_valid_config(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    worker_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(worker_dir / "src")
+    env["WORKER_HOST"] = "127.0.0.1"
+    env["WORKER_PORT"] = str(port)
+    env["WORKER_AUTH_TOKEN"] = TOKEN
+    env["WORKER_WORKSPACE_ROOT"] = str(tmp_path)
+    process = subprocess.Popen(
+        [sys.executable, "-m", "skill_worker.server"],
+        cwd=worker_dir,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        health = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            try:
+                health = httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=0.5)
+                if health.status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.05)
+        assert health is not None and health.status_code == 200
+        assert TOKEN not in health.text
+        unauthorized = httpx.post(
+            f"http://127.0.0.1:{port}/exec",
+            json={"command": "true"},
+            timeout=2,
+        )
+        assert unauthorized.status_code == 401
+        assert TOKEN not in unauthorized.text
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

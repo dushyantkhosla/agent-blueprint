@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** implemented
+**Status:** resolved
 
 - [x] `run_command` accepts command, optional cwd and timeout, describes the worker/local tool split and shared-path risks, and is registered with unsafe replay semantics.
 - [x] Against a fake worker, combined output streams through the existing running-tool display, heartbeats remain invisible, and success/nonzero results include exit status and bounded output with truncation diagnostics.

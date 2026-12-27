@@ -4,7 +4,7 @@
 
 **Blocked by:** 06: Protect production execution with a fail-closed firewall.
 
-**Status:** done
+**Status:** resolved
 
 - [x] `pnpm dev` starts distinct worker and firewall services, egress network, scratch, home and lease volumes, using the separate dev token and credentials.
 - [x] The dev control port is published on host loopback only, requires the dev token, and retains the specified firewall and fail-closed lease protections.

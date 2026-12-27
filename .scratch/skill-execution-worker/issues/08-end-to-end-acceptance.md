@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: Stream commands through `run_command`; 06: Protect production execution with a fail-closed firewall; 07: Provide a separate development worker.
 
-**Status:** done
+**Status:** resolved
 
 - [x] An opt-in Compose smoke check and report exercise unrelated command types and two synthetic multi-step skill workflows, pip/uv/npm installation and cache reuse, scratch persistence, shared artifacts and read-only mounts.
 - [x] The smoke check verifies environment, UID, token and process isolation, redaction, blocked and allowed network paths, firewall startup and failure/recovery, detached-child cleanup, fencing and worker restart; dev separation is checked where feasible.

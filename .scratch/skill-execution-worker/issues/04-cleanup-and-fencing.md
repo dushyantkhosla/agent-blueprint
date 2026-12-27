@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Execute authenticated commands through the worker contract.
 
-**Status:** done
+**Status:** resolved
 
 - [x] Per-command supervision and subreaper containment terminate and verify descendants, including detached and double-forked processes, on normal exit, timeout, output cap, observed disconnect, abort and shutdown.
 - [x] Terminal completion follows verified cleanup; unobserved network partitions are bounded by transport failure detection and command timeout rather than promised immediate cancellation.

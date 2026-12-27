@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Execute authenticated commands through the worker contract.
 
-**Status:** done
+**Status:** resolved
 
 - [x] Bootstrap separates control and runner into the specified unprivileged identities, passes their respective secrets only to the intended process, uses inherited anonymous IPC, and removes capabilities in steady state.
 - [x] Commands cannot read the control server's environment, memory or file descriptors, signal it, access runner IPC or authenticate to its API without the token; tests actively attempt each path.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 03: Isolate worker control from command processes; 04: Clean up command trees and fence uncertain workers.
 
-**Status:** done
+**Status:** resolved
 
 - [x] The worker image provides the specified general Python, pip, uv, Node/npm, Bash, ffmpeg and common utilities, without skill-specific packages or endpoints; its command environment supports the specified installation recipes.
 - [x] Scratch and home/cache persist; skills and bin are read-only; shared artifacts are writable and visible to local agent tools and the Artifacts drawer; other agent data and configuration are not mounted.

@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** done
+**Status:** resolved
 
 - [x] Missing or empty worker token prevents listening; incorrect or absent bearer authentication fails before execution without exposing secrets.
 - [x] Requests enforce the spec's JSON, field, size, timeout and cwd restrictions, including symlink escapes, and reject invalid requests before spawning.

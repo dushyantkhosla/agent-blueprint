@@ -128,6 +128,8 @@ class WorkerConfig:
     max_output_bytes: int = 16 * 1024 * 1024
     heartbeat_seconds: float = 10.0
     terminate_grace_seconds: float = 2.0
+    cleanup_verify_timeout_seconds: float = 5.0
+    test_fail_cleanup_verification: bool = False
     host: str = "0.0.0.0"
     port: int = 8787
     tz: str = "UTC"
@@ -157,6 +159,11 @@ class WorkerConfig:
             raise ConfigError("max output bytes must be an integer >= 1")
         _require_positive("heartbeat_seconds", self.heartbeat_seconds)
         _require_non_negative("terminate_grace_seconds", self.terminate_grace_seconds)
+        _require_positive(
+            "cleanup_verify_timeout_seconds", self.cleanup_verify_timeout_seconds
+        )
+        if not isinstance(self.test_fail_cleanup_verification, bool):
+            raise ConfigError("test cleanup failure flag must be a boolean")
         if not isinstance(self.port, int) or isinstance(self.port, bool) or not (
             0 <= self.port <= 65535
         ):
@@ -176,6 +183,8 @@ class RunnerConfig:
     max_output_bytes: int = 16 * 1024 * 1024
     heartbeat_seconds: float = 10.0
     terminate_grace_seconds: float = 2.0
+    cleanup_verify_timeout_seconds: float = 5.0
+    test_fail_cleanup_verification: bool = False
     tz: str = "UTC"
     credentials: Mapping[str, str] = field(default_factory=dict)
     ipc_fd: int | None = None
@@ -191,6 +200,11 @@ class RunnerConfig:
             raise ConfigError("max output bytes must be an integer >= 1")
         _require_positive("heartbeat_seconds", self.heartbeat_seconds)
         _require_non_negative("terminate_grace_seconds", self.terminate_grace_seconds)
+        _require_positive(
+            "cleanup_verify_timeout_seconds", self.cleanup_verify_timeout_seconds
+        )
+        if not isinstance(self.test_fail_cleanup_verification, bool):
+            raise ConfigError("test cleanup failure flag must be a boolean")
         object.__setattr__(
             self,
             "credentials",
@@ -311,6 +325,9 @@ def config_from_env(env: Mapping[str, str] | None = None) -> WorkerConfig:
             2.0,
             allow_zero=True,
         ),
+        cleanup_verify_timeout_seconds=_read_float(
+            source, "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS", 5.0
+        ),
         host=source.get("WORKER_HOST", "0.0.0.0"),
         port=_read_int(source, "WORKER_PORT", 8787, minimum=0),
         tz=tz,
@@ -338,6 +355,9 @@ def runner_config_from_env(env: Mapping[str, str] | None = None) -> RunnerConfig
             "WORKER_TERMINATE_GRACE_SECONDS",
             2.0,
             allow_zero=True,
+        ),
+        cleanup_verify_timeout_seconds=_read_float(
+            source, "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS", 5.0
         ),
         tz=tz,
         credentials=parse_credentials_json(source.get("WORKER_CREDENTIALS")),
@@ -378,6 +398,9 @@ def control_env_from_config(config: WorkerConfig) -> dict[str, str]:
         "WORKER_TERMINATE_GRACE_SECONDS": _float_text(
             config.terminate_grace_seconds
         ),
+        "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": _float_text(
+            config.cleanup_verify_timeout_seconds
+        ),
         "WORKER_HOST": config.host,
         "WORKER_PORT": str(config.port),
         "WORKER_TZ": config.tz,
@@ -395,6 +418,9 @@ def runner_env_from_config(config: RunnerConfig) -> dict[str, str]:
         "WORKER_HEARTBEAT_SECONDS": _float_text(config.heartbeat_seconds),
         "WORKER_TERMINATE_GRACE_SECONDS": _float_text(
             config.terminate_grace_seconds
+        ),
+        "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": _float_text(
+            config.cleanup_verify_timeout_seconds
         ),
         "WORKER_TZ": config.tz,
         "WORKER_CREDENTIALS": json.dumps(

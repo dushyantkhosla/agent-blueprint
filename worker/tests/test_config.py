@@ -27,6 +27,8 @@ def test_config_defaults_match_worker_contract():
     assert config.max_output_bytes == 16 * 1024 * 1024
     assert config.heartbeat_seconds == 10.0
     assert config.terminate_grace_seconds == 2.0
+    assert config.cleanup_verify_timeout_seconds == 5.0
+    assert config.test_fail_cleanup_verification is False
     assert config.host == "0.0.0.0"
     assert config.port == 8787
     assert config.tz == "UTC"
@@ -45,6 +47,7 @@ def test_config_reads_environment_overrides():
             "WORKER_MAX_OUTPUT_BYTES": "4096",
             "WORKER_HEARTBEAT_SECONDS": "1.5",
             "WORKER_TERMINATE_GRACE_SECONDS": "0.5",
+            "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": "1.25",
             "WORKER_HOST": "127.0.0.1",
             "WORKER_PORT": "9000",
             "WORKER_TZ": "Europe/London",
@@ -60,6 +63,7 @@ def test_config_reads_environment_overrides():
     assert config.max_output_bytes == 4096
     assert config.heartbeat_seconds == 1.5
     assert config.terminate_grace_seconds == 0.5
+    assert config.cleanup_verify_timeout_seconds == 1.25
     assert config.host == "127.0.0.1"
     assert config.port == 9000
     assert config.tz == "Europe/London"
@@ -87,6 +91,7 @@ def test_config_rejects_worker_token_equal_to_pwa_token():
         {"WORKER_MAX_CONCURRENCY": "0"},
         {"WORKER_MAX_OUTPUT_BYTES": "0"},
         {"WORKER_HEARTBEAT_SECONDS": "-1"},
+        {"WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": "0"},
         {"WORKER_PORT": "70000"},
         {"WORKER_MAX_TIMEOUT_SECONDS": "nan"},
     ],
@@ -168,6 +173,7 @@ def test_runner_config_reads_credentials_and_rejects_invalid_fail_closed():
             "WORKER_WORKSPACE_ROOT": "/srv/workspace",
             "WORKER_HOME_DIR": "/srv/home",
             "WORKER_CREDENTIALS": '{"OPENROUTER_API_KEY":"worker-key"}',
+            "WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS": "1.5",
             "WORKER_IPC_FD": "7",
         }
     )
@@ -175,6 +181,8 @@ def test_runner_config_reads_credentials_and_rejects_invalid_fail_closed():
     assert config.home_dir == Path("/srv/home")
     assert config.credentials == {"OPENROUTER_API_KEY": "worker-key"}
     assert config.redaction_secrets == ("worker-key",)
+    assert config.cleanup_verify_timeout_seconds == 1.5
+    assert config.test_fail_cleanup_verification is False
     assert config.ipc_fd == 7
 
     with pytest.raises(ConfigError):

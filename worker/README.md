@@ -30,8 +30,37 @@ Commands run as the `worker` UID, cannot read the `control` process's
 environment, memory, or file descriptors, cannot signal it, and can reach the
 HTTP API only by authenticating with the worker token. Commands share the
 runner's UID, so a command can signal or kill the runner as a denial of
-service; that must fail closed through fencing/restart in the container
-deployment (see ticket 04/06), never as a token leak.
+service; that fails closed through worker fencing and nonzero exit for
+container restart, never as a token leak.
+
+## Command cleanup and fencing
+
+The runner is a child subreaper, and each command gets a short-lived supervisor
+process that is itself a child subreaper and starts `/bin/bash` in its own
+session/process group. Detached and double-forked descendants reparent to the
+supervisor. On normal shell exit, timeout, output cap, client disconnect,
+worker shutdown, or fencing, the supervisor terminates the process group and
+every descendant (SIGTERM, a configurable grace period, then SIGKILL),
+reaps zombies, and scans `/proc` until no descendants remain before emitting
+its terminal event. Commands cannot leave background work behind across calls.
+
+Worker-wide fences are triggered by unexpected supervisor death, stray
+runner-UID descendants, or an unverified cleanup. A fence immediately rejects
+new `/exec` requests and makes `/healthz` unhealthy, cancels all concurrent
+command trees, and re-verifies cleanup. If verification succeeds the worker
+reopens after the fenced commands receive a `cleanup_failed` terminal event.
+If cleanup cannot be verified, or the runner/control IPC is lost or exits, the
+control server exits nonzero so the container supervisor restarts the worker.
+The runner also cleans up its command trees when control-server IPC is lost or
+the control server dies. Runner death interrupts active streams without a
+terminal event, so callers treat the outcome as uncertain and do not
+automatically replay the command.
+
+This is containment for ordinary processes, not a guarantee against
+kernel-uninterruptible (D-state) processes, which can delay termination and
+cleanup verification. Unobserved network partitions cannot trigger an
+immediate disconnect; cleanup is bounded by transport failure detection and
+the command timeout, and heartbeats are progress telemetry only.
 
 `WORKER_BOOTSTRAP_TEST_SAME_UID=1` exists only for local/unit tests that cannot
 switch UIDs. It is not for production and is never set by deployment configs.
@@ -58,8 +87,11 @@ container.
   (`WORKER_DEFAULT_TIMEOUT_SECONDS`, `WORKER_MAX_TIMEOUT_SECONDS`,
   `WORKER_MAX_CONCURRENCY`, `WORKER_QUEUE_TIMEOUT_SECONDS`,
   `WORKER_MAX_OUTPUT_BYTES`, `WORKER_HEARTBEAT_SECONDS`,
-  `WORKER_TERMINATE_GRACE_SECONDS`, `WORKER_WORKSPACE_ROOT`,
-  `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`, `WORKER_PORT`).
+  `WORKER_TERMINATE_GRACE_SECONDS`, `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS`,
+  `WORKER_WORKSPACE_ROOT`, `WORKER_HOME_DIR`, `WORKER_TZ`, `WORKER_HOST`,
+  `WORKER_PORT`). `WORKER_CLEANUP_VERIFY_TIMEOUT_SECONDS` bounds how long a
+  supervisor or runner waits for `/proc` verification after SIGKILL before
+  fencing and declaring cleanup unverified.
 
 ## Redaction and logging limitations
 
@@ -95,7 +127,12 @@ The default suite runs real local subprocesses through the HTTP streaming
 boundary and bootstrap process tests, including attempts to read control/runner
 `/proc` env, memory, and fds, access runner IPC fds, and call `/exec` without
 the token. It also tests credential validation, clean command environments,
-cross-chunk credential/token redaction, and safe logging.
+cross-chunk credential/token redaction, and safe logging. Cleanup and fencing
+boundary tests cover detached and double-forked descendant cleanup on normal
+exit, timeout, output cap, disconnect and shutdown; concurrent fencing on
+supervisor death with verified reopening; failed cleanup verification exiting
+for restart; runner death interrupting active streams; control-server loss
+cleanup; and SIGTERM handling.
 
 An opt-in container test verifies real UID and capability separation (including
 signaling denial) with Docker:

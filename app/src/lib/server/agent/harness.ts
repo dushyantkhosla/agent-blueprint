@@ -24,6 +24,7 @@ import { closeHistoryDb, createMemoryTools, MemoryDoc } from './memory';
 import { createAgentModels } from './models';
 import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
+import { createRunCommandTool } from './run-command';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
@@ -109,8 +110,10 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   const bashTool = createBashTool();
   const bashToolWithEnvNote = {
     ...bashTool,
-    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`python\` tool for Python code and \`codemode\` for JavaScript.`
+    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`run_command\` tool for real Python, uv/pip, Node/npm, ffmpeg, or network work in the isolated execution worker, the \`python\` tool for stateless standard-library Python snippets, and \`codemode\` for JavaScript.`
   };
+  // Generic isolated worker execution path; local coding tools stay local.
+  const run_command = createRunCommandTool();
 
   const coreExtension = defineExtension({
     name: 'agent-core',
@@ -124,6 +127,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       // Read-only file inspection helper marked replay-safe; bash/write/edit stay unsafe.
       { ...createReadTool(), replay: 'safe' as const },
       bashToolWithEnvNote,
+      run_command,
       list_artifacts,
       reload_harness
     ]

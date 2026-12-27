@@ -671,6 +671,22 @@ describe('run_command against a fake worker', () => {
     assert.match(harnessSource, /run_command.*for real Python|run_command.*worker/i);
   });
 
+  it('soul instructions explain worker routing, shared paths, skill promotion, and trust boundaries', async () => {
+    const { readFileSync } = await import('node:fs');
+    const soul = readFileSync(new URL('../../workspace/soul.md', import.meta.url), 'utf8');
+    assert.match(soul, /run_command/);
+    assert.match(soul, /local\s+`?bash|local shell/i);
+    assert.match(soul, /Monty\s+`?python|`python` tool/i);
+    assert.match(soul, /\/workspace\/artifacts/);
+    assert.match(soul, /\/workspace\/skills/);
+    assert.match(soul, /\/workspace\/bin/);
+    assert.match(soul, /promot/i);
+    assert.match(soul, /untrusted/i);
+    assert.match(soul, /worker-scoped credentials/i);
+    assert.match(soul, /public IPv4|public internet|egress/i);
+    assert.match(soul, /best-effort|not a security boundary/i);
+  });
+
   it('reads WORKER_URL, WORKER_AUTH_TOKEN and WORKER_MAX_TIMEOUT_SECONDS by default', async () => {
     const worker = await startWorker((_req, res) => writeEvents(res, [{ type: 'started' }, { type: 'exit', exit_code: 0 }]));
     const previous = {

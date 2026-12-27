@@ -396,7 +396,12 @@ extensions keep their existing behavior; only `run_command` uses the worker.
   the worker only after the firewall container is running again and it can join
   the current firewall network namespace reliably; recovery requires that fresh
   verified lease. If no fresh lease appears before the timeout, the worker exits
-  nonzero for fail-closed restart/operator recovery. Active streams interrupted
+  nonzero for fail-closed restart/operator recovery. Prolonged firewall outage
+  caveat: if the firewall stays down beyond
+  `WORKER_FIREWALL_STARTUP_TIMEOUT_SECONDS` (default 30s), the worker exits by
+  design and Docker may race a later restart into a still-restarting network
+  namespace; restart the firewall, wait for it to be healthy, then restart the
+  worker (the worker never runs unguarded). Active streams interrupted
   by a firewall/worker restart may end as uncertain (no terminal event), which
   the agent reports as `worker_interrupted`.
 - **Workspace mounts:** `/workspace/skills` and `/workspace/bin` are read-only

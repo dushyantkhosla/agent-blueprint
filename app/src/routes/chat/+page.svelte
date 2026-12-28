@@ -8,6 +8,7 @@
     Bot,
     Brain,
     Check,
+    ChevronDown,
     ChevronRight,
     Copy,
     Download,
@@ -681,9 +682,26 @@
       </div>
     </div>
   {:else if message?.role === 'user'}
-    <div class="flex justify-end">
-      <div class="max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed">
-        <div class="whitespace-pre-wrap break-words">{userMessageText(message)}</div>
+    <div class="group flex justify-end">
+      <div class="max-w-[85%]">
+        <div class="rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed">
+          <div class="whitespace-pre-wrap break-words">{userMessageText(message)}</div>
+        </div>
+        <div class="mt-1.5 flex justify-end opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            aria-label="Copy message"
+            title="Copy message"
+            onclick={() => void copyText(`entry-${entry.id}`, userMessageText(message))}
+          >
+            {#if copiedKey === `entry-${entry.id}`}
+              <Check class="h-3.5 w-3.5" />
+            {:else}
+              <Copy class="h-3.5 w-3.5" />
+            {/if}
+          </button>
+        </div>
       </div>
     </div>
   {:else if message?.role === 'assistant'}
@@ -1238,21 +1256,31 @@
             disabled={!selectedId}
           />
           <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
-              <select aria-label="Model" value={selectedModel} onchange={(event) => changeModel(event.currentTarget.value)} class="max-w-48 rounded-full border bg-background px-2 py-1 text-xs">
-                {#if chatModels.length === 0}<option value="">No models available</option>{/if}
-                {#each chatModels as model (`${model.provider}:${model.id}`)}
-                  <option value={`${model.provider}:${model.id}`}>{model.providerName}: {model.name}</option>
-                {/each}
-              </select>
-              <select aria-label="Thinking level" bind:value={thinkingLevel} disabled={!chosenModel} class="rounded-full border bg-background px-2 py-1 text-xs">
-                {#each chosenModel?.thinkingLevels ?? [] as level}
-                  <option value={level}>{level}</option>
-                {/each}
-              </select>
-              {#if chosenModel?.provider === 'opencode-go'}
-                <span class="text-[11px] text-muted-foreground" title="If the selected model fails, the configured fallback chain may use another model.">Fallbacks enabled</span>
-              {/if}
+            <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-xs">
+              <span class="relative min-w-0 max-w-56 cursor-pointer truncate focus-within:rounded-sm focus-within:outline focus-within:outline-2 focus-within:outline-ring">
+                <span aria-hidden="true">
+                  {#if chosenModel}
+                    <span class="text-muted-foreground">{chosenModel.providerName} / </span><span>{chosenModel.name}</span>
+                  {:else}
+                    <span class="text-muted-foreground">No models available</span>
+                  {/if}
+                </span>
+                <select aria-label="Model" value={selectedModel} onchange={(event) => changeModel(event.currentTarget.value)} class="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+                  {#if chatModels.length === 0}<option value="">No models available</option>{/if}
+                  {#each chatModels as model (`${model.provider}:${model.id}`)}
+                    <option value={`${model.provider}:${model.id}`}>{model.providerName} / {model.name}</option>
+                  {/each}
+                </select>
+              </span>
+              <span class="relative ml-2 inline-flex cursor-pointer items-center gap-1 text-muted-foreground focus-within:rounded-sm focus-within:outline focus-within:outline-2 focus-within:outline-ring">
+                <span aria-hidden="true" class="capitalize">{thinkingLevel}</span>
+                <ChevronDown aria-hidden="true" class="h-3 w-3" />
+                <select aria-label="Thinking level" bind:value={thinkingLevel} disabled={!chosenModel} class="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed">
+                  {#each chosenModel?.thinkingLevels ?? [] as level}
+                    <option value={level}>{level}</option>
+                  {/each}
+                </select>
+              </span>
             </div>
             <div class="flex items-center gap-1.5">
               {#if busy}

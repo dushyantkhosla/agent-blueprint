@@ -25,6 +25,7 @@ import { createAgentModels } from './models';
 import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
 import { createRunCommandTool } from './run-command';
+import { createWebSearchTool, resolveSearchConfig } from './web-search';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
@@ -110,10 +111,14 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   const bashTool = createBashTool();
   const bashToolWithEnvNote = {
     ...bashTool,
-    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`run_command\` tool for real Python, uv/pip, Node/npm, ffmpeg, or network work in the isolated execution worker, the \`python\` tool for stateless standard-library Python snippets, and \`codemode\` for JavaScript.`
+    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`run_command\` tool for real Python, uv/pip, Node/npm, ffmpeg, or network work in the isolated execution worker, the \`python\` tool for stateless standard-library Python snippets, and \`codemode\` for JavaScript. Bash does have network access (e.g. curl works). Commands run as the non-root agent user (uid 1000) and /app is root-owned, so expect permission errors outside /workspace. Only /workspace/artifacts, /workspace/bin, /workspace/extensions, and /workspace/skills persist across container recreation; writes elsewhere under /workspace or to /tmp are lost on redeploy — keep durable files in those four directories.`
   };
   // Generic isolated worker execution path; local coding tools stay local.
   const run_command = createRunCommandTool();
+
+  // Web search only when a provider key is configured (SEARCH_PROVIDER + key).
+  const searchConfig = resolveSearchConfig();
+  const webSearchTool = createWebSearchTool(searchConfig);
 
   const coreExtension = defineExtension({
     name: 'agent-core',
@@ -128,6 +133,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       { ...createReadTool(), replay: 'safe' as const },
       bashToolWithEnvNote,
       run_command,
+      ...(webSearchTool ? [webSearchTool] : []),
       list_artifacts,
       reload_harness
     ]
@@ -168,7 +174,9 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     process.on(signal, () => void shutdownAndExit(0));
   }
 
-  console.log(`[agent] ${AGENT_NAME} ready — model ${modelProvider}/${modelId}`);
+  console.log(
+    `[agent] ${AGENT_NAME} ready — model ${modelProvider}/${modelId}${searchConfig ? ` · web_search: ${searchConfig.provider}` : ''}`
+  );
   if (loadedExtensions.loaded.length) console.log(`[agent] workspace extensions: ${loadedExtensions.loaded.join(', ')}`);
   console.log(`[agent] open ${process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`}`);
 

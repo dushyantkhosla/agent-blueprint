@@ -46,6 +46,9 @@ services:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       WORKER_URL: ${WORKER_URL:-http://worker:8787}
       WORKER_AUTH_TOKEN: ${WORKER_AUTH_TOKEN:?WORKER_AUTH_TOKEN is required in root .env}
+      SEARCH_PROVIDER: ${SEARCH_PROVIDER:-}
+      EXA_API_KEY: ${EXA_API_KEY:-}
+      BRAVE_API_KEY: ${BRAVE_API_KEY:-}
     volumes:
       - ./workspace/soul.md:/workspace/soul.md:ro
       - ./workspace/skills:/workspace/skills

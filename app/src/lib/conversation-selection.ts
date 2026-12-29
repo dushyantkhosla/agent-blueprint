@@ -2,11 +2,24 @@ import type { ConversationSummary } from '$lib/types';
 
 export const SELECTED_CONVERSATION_KEY = 'agent.selectedConversation';
 
-/** Read the shared conversation selection (never touches Pi Durable state). */
-export function readStoredConversationId(): number | null {
+export type StorageLike = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+/** Resolve injected storage, falling back to the browser's localStorage only when omitted. */
+export function resolveStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage !== undefined) return storage;
   if (typeof localStorage === 'undefined') return null;
+  return localStorage;
+}
+
+/** Read the shared conversation selection (never touches Pi Durable state). */
+export function readStoredConversationId(storage?: StorageLike | null): number | null {
+  const store = resolveStorage(storage);
+  if (!store) return null;
   try {
-    const raw = localStorage.getItem(SELECTED_CONVERSATION_KEY);
+    const raw = store.getItem(SELECTED_CONVERSATION_KEY);
     if (!raw) return null;
     const id = Number(raw);
     return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -16,9 +29,11 @@ export function readStoredConversationId(): number | null {
 }
 
 /** Persist the shared conversation selection used by both Chat and Voice. */
-export function storeConversationId(id: number): void {
+export function storeConversationId(id: number, storage?: StorageLike | null): void {
+  const store = resolveStorage(storage);
+  if (!store) return;
   try {
-    localStorage.setItem(SELECTED_CONVERSATION_KEY, String(id));
+    store.setItem(SELECTED_CONVERSATION_KEY, String(id));
   } catch {
     // Storage may be unavailable (private mode); selection still works in memory.
   }

@@ -48,8 +48,8 @@ Note: app tests that import `@sveltejs/kit` routes fail if `app/node_modules` is
 - Voice turns are submitted with a `[voice] ` tag; `workspace/soul.md` Voice turns rules make
   the model answer with a Spoken gist, a hidden `[[voice-detail]]` marker line, then the
   Written answer detail. Gateway (`voice-gateway/src/voice_gateway/spoken_reply.py`) speaks
-  only the gist and owns sentence spans/Continuation point; app display parsers
-  (`app/src/lib/voice-reply.ts`, `app/src/lib/voice/reply-display.ts`) hide the marker.
+  only the gist and owns sentence spans/Continuation point; the app display parser
+  (`app/src/lib/voice/written-answer.ts`) hides the marker.
 - Wire frames/constants are pinned in `contracts/voice-contract.json` — update it (and its
   contract tests on both sides) whenever frames, kinds, or the marker change.
 - The marker inside fenced code is code content, not a boundary.

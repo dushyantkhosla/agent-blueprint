@@ -6,7 +6,9 @@
  * to model context and never starts an assistant run.
  */
 
-export const VOICE_CONTINUATION_KIND = 'app.voice-continuation';
+import { VOICE_CONTINUATION_ENTRY_KIND } from './contract.ts';
+
+export const VOICE_CONTINUATION_KIND = VOICE_CONTINUATION_ENTRY_KIND;
 
 export type VoiceContinuationEntryData = {
   text: string;

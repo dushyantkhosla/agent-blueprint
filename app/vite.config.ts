@@ -10,6 +10,11 @@ const voiceGatewayDevUrl = process.env.VOICE_GATEWAY_DEV_URL ?? 'http://127.0.0.
 export default defineConfig({
   plugins: [tailwindcss(), sveltekit()],
   server: {
+    // The runtime Voice contract lives at ../../contracts/voice-contract.json
+    // relative to app/, so Vite dev must serve files from the repo root.
+    fs: {
+      allow: ['..', '.']
+    },
     // Let the voice-gateway container reach this dev server as host.docker.internal.
     allowedHosts: ['host.docker.internal', 'localhost', '127.0.0.1'],
     proxy: {

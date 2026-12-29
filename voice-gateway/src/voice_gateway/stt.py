@@ -12,8 +12,9 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from .audio_vad import INPUT_SAMPLE_RATE, pcm16le_to_float32
+from .audio_vad import pcm16le_to_float32
 from .config import Settings
+from .contract import INPUT_SAMPLE_RATE
 from .downloads import revision_kwargs
 
 log = logging.getLogger(__name__)

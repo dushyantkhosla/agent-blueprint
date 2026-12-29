@@ -1,4 +1,14 @@
-export const PALETTES = ['catppuccin', 'claude', 'neo-brutalism', 'starry-night', 'soft-pop'] as const;
+export const PALETTES = [
+  'bubblegum',
+  'candyland',
+  'catppuccin',
+  'claude',
+  'nature',
+  'neo-brutalism',
+  'starry-night',
+  'soft-pop',
+  'tangerine'
+] as const;
 export type Palette = (typeof PALETTES)[number];
 export const PALETTE_STORAGE_KEY = 'agent.theme.palette';
 export const LEGACY_PALETTE_STORAGE_KEY = 'agent.chat.palette';

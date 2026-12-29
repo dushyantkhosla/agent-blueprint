@@ -26,6 +26,7 @@ from .audio_vad import (
     VadSegmenter,
 )
 from .config import Settings
+from .contract import is_client_frame_type, is_gateway_frame_type
 from .pi_bridge import (
     AgentEvent,
     AgentSnapshot,
@@ -278,6 +279,8 @@ class VoiceSession:
     # -- outbound frames ---------------------------------------------------
 
     async def _send_json(self, frame: dict[str, Any]) -> None:
+        if not is_gateway_frame_type(frame.get("type")):
+            raise ValueError(f"Unknown gateway frame type: {frame.get('type')!r}")
         async with self._send_lock:
             if self.closed:
                 return
@@ -1157,6 +1160,8 @@ class VoiceSession:
 
     async def _on_control(self, frame: dict[str, Any]) -> None:
         kind = frame.get("type")
+        if not is_client_frame_type(kind):
+            return
         if kind == "ping":
             await self._send_json({"type": "pong"})
         elif kind == "listen_start":

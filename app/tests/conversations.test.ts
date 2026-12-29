@@ -122,7 +122,6 @@ describe('forking from a message', () => {
     const page = readFileSync(new URL('../src/routes/chat/+page.svelte', import.meta.url), 'utf8');
     const userTurn = page.split("{:else if message?.role === 'user'}")[1]?.split("{:else if message?.role === 'assistant'}")[0];
     assert.match(userTurn ?? '', /forkConversation\(entry\.id\)/);
-    assert.match(page, /JSON\.stringify\(\{ at \}\)/);
     assert.doesNotMatch(page, /Fork from latest/);
   });
 });

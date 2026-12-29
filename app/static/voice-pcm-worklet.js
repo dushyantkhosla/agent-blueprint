@@ -1,9 +1,13 @@
 // Captures microphone audio as mono Float32 frames for the integrated voice UI.
 // Loaded from /voice-pcm-worklet.js (same origin as the PWA).
 class PcmCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options = {}) {
     super();
-    this._buf = new Float32Array(512);
+    const frameSamples = options && options.processorOptions && options.processorOptions.frameSamples;
+    if (!Number.isInteger(frameSamples) || frameSamples <= 0) {
+      throw new RangeError("pcm-capture requires processorOptions.frameSamples");
+    }
+    this._buf = new Float32Array(frameSamples);
     this._len = 0;
   }
 

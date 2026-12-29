@@ -62,24 +62,27 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, get_args
 
 from .audio_vad import FRAME_BYTES
+from .contract import (
+    AUDIO_START_KINDS as CONTRACT_AUDIO_START_KINDS,
+    MESSAGE_MAX_CHARS as CONTRACT_MESSAGE_MAX_CHARS,
+)
+from .contract import FRAME_SAMPLES
 
 # Kinds carried by audio_start frames. "error" speaks a run failure notice.
 AudioKind = Literal["answer", "cue", "greeting", "offer", "error"]
-AUDIO_START_KINDS: tuple[AudioKind, ...] = (
-    "answer",
-    "cue",
-    "greeting",
-    "offer",
-    "error",
-)
+AUDIO_START_KINDS: tuple[AudioKind, ...] = tuple(
+    kind for kind in CONTRACT_AUDIO_START_KINDS
+)  # type: ignore[assignment]
+if AUDIO_START_KINDS != get_args(AudioKind):
+    raise RuntimeError("Voice contract audio_start_kinds drifted from AudioKind")
 
-INPUT_FRAME_SAMPLES = FRAME_BYTES // 2
+INPUT_FRAME_SAMPLES = FRAME_SAMPLES
 OUTPUT_SEGMENT_MS = 100
 # Shared Voice contract cap (contracts/voice-contract.json message_max_chars).
-MAX_MESSAGE_CHARS = 12_000
+MAX_MESSAGE_CHARS = CONTRACT_MESSAGE_MAX_CHARS
 # One client binary frame is a small worklet-sized audio chunk; anything
 # larger is rejected instead of being buffered.
 MAX_AUDIO_FRAME_BYTES = 1024 * 1024

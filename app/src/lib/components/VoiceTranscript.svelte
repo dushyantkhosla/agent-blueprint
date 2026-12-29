@@ -1,6 +1,6 @@
 <script lang="ts">
   import { renderMarkdown } from '$lib/markdown';
-  import type { VoiceDisplayPiece } from '$lib/voice/reply-display';
+  import type { VoiceDisplayPiece } from '$lib/voice/written-answer';
 
   let { pieces, onTap }: { pieces: VoiceDisplayPiece[]; onTap: (id: number) => void } = $props();
   let container: HTMLDivElement;

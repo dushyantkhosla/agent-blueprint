@@ -33,7 +33,7 @@
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
-  import { buildVoiceAnswerView } from '$lib/voice/reply-display';
+  import { buildVoiceAnswerView } from '$lib/voice/written-answer';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
   import type { MemoryItem } from '$lib/types';
 

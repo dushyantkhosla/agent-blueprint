@@ -8,9 +8,10 @@ import re
 from pathlib import Path
 from typing import Any, get_args
 
+import pytest
 from fastapi.testclient import TestClient
 
-from voice_gateway import audio_vad, protocol, stt, tts
+from voice_gateway import audio_vad, contract as voice_contract, protocol, stt, tts
 from voice_gateway import server as gateway_server
 from voice_gateway.spoken_reply import VOICE_DETAIL_MARKER
 from voice_gateway.audio_vad import FakeVad
@@ -68,12 +69,49 @@ def _await_session_ready(ws: Any) -> None:
     assert initial_state["type"] == "state"
 
 
+def test_contract_loader_validates_and_exposes_artifact() -> None:
+    assert voice_contract.CONTRACT == CONTRACT
+    assert voice_contract.SESSION_COOKIE_GOLDEN_VECTORS == tuple(
+        CONTRACT["session_cookie"]["golden_vectors"]
+    )
+    for bad in (
+        None,
+        {},
+        {**CONTRACT, "message_max_chars": "12000"},
+        {**CONTRACT, "audio": {**CONTRACT["audio"], "frame_bytes": 512}},
+        {**CONTRACT, "audio": {**CONTRACT["audio"], "frame_duration_ms": 33}},
+        {
+            **CONTRACT,
+            "wire_frames": {
+                **CONTRACT["wire_frames"],
+                "client_to_gateway": [*CONTRACT["wire_frames"]["client_to_gateway"], "ping"],
+            },
+        },
+    ):
+        with pytest.raises(voice_contract.VoiceContractError):
+            voice_contract.validate_contract(bad)
+
+
+def test_contract_path_override_and_missing_file(monkeypatch, tmp_path: Path) -> None:
+    contract_path = tmp_path / "voice-contract.json"
+    contract_path.write_text(json.dumps(CONTRACT))
+    monkeypatch.setenv("VOICE_CONTRACT_PATH", str(contract_path))
+    assert voice_contract.resolve_contract_path() == contract_path.resolve()
+    assert voice_contract.load_contract() == CONTRACT
+
+    monkeypatch.setenv("VOICE_CONTRACT_PATH", str(tmp_path / "missing.json"))
+    with pytest.raises(voice_contract.VoiceContractError, match="missing contract file"):
+        voice_contract.resolve_contract_path()
+
+
 def test_session_cookie_name_matches_contract() -> None:
     assert gateway_server.SESSION_COOKIE == CONTRACT["session_cookie"]["name"]
+    assert gateway_server.SESSION_COOKIE == voice_contract.SESSION_COOKIE_NAME
 
 
 def test_session_cookie_suffix_matches_contract() -> None:
     assert gateway_server._SESSION_COOKIE_SUFFIX == CONTRACT["session_cookie"]["derivation_suffix"]
+    assert gateway_server._SESSION_COOKIE_SUFFIX == voice_contract.SESSION_COOKIE_SUFFIX
 
 
 def test_golden_cookie_vectors_match_gateway_derivation() -> None:
@@ -218,23 +256,34 @@ def test_voice_continuation_entry_kind_matches_contract() -> None:
 
 def test_gateway_wire_frame_types_match_contract() -> None:
     wire = CONTRACT["wire_frames"]
-    source_root = Path(__file__).resolve().parents[1] / "src" / "voice_gateway"
-    session_source = (source_root / "session.py").read_text()
-    control_source = session_source.split("async def _on_control", 1)[1].split(
-        "async def _start_listening", 1
-    )[0]
-    inbound = set(re.findall(r'kind == "([^"]+)"', control_source))
-    assert inbound == set(wire["client_to_gateway"])
+    assert voice_contract.CLIENT_FRAME_TYPES == frozenset(wire["client_to_gateway"])
+    assert voice_contract.GATEWAY_FRAME_TYPES == frozenset(wire["gateway_to_client"])
+    assert voice_contract.is_client_frame_type("ping")
+    assert not voice_contract.is_client_frame_type("not_a_frame")
+    assert voice_contract.is_gateway_frame_type("assistant_delta")
+    assert not voice_contract.is_gateway_frame_type("not_a_frame")
 
-    outbound: set[str] = set()
-    for filename in ("session.py", "server.py"):
-        source = (source_root / filename).read_text()
-        outbound.update(
-            value
-            for value in re.findall(r'"type":\s*"([^"]+)"', source)
-            if not value.startswith("_")
-        )
-    assert outbound == set(wire["gateway_to_client"])
+
+def test_session_ignores_unknown_inbound_frames() -> None:
+    with TestClient(_app()) as client:
+        with client.websocket_connect("/voice") as ws:
+            _await_session_ready(ws)
+            ws.send_text(json.dumps({"type": "not_a_frame"}))
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert _next_json_frame(ws)["type"] == "pong"
+
+
+def test_session_rejects_unknown_outbound_frames() -> None:
+    from voice_gateway.session import VoiceSession
+
+    class StubSession:
+        closed = False
+
+    async def reject() -> None:
+        with pytest.raises(ValueError, match="Unknown gateway frame type"):
+            await VoiceSession._send_json(StubSession(), {"type": "not_a_frame"})  # type: ignore[arg-type]
+
+    asyncio.run(reject())
 
 
 def test_compose_passes_canonical_token_and_legacy_alias_to_gateway() -> None:

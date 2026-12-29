@@ -23,6 +23,7 @@ services:
     volumes:
       - ./voice-gateway/src:/app/src:ro
       - ./voice-gateway/static:/app/static:ro
+      - ./contracts/voice-contract.json:/contracts/voice-contract.json:ro
       - voice_gateway_models:/models
 
   # Dev firewall sidecar. Same verified fail-closed firewall/lease image as

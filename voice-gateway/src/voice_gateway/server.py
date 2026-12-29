@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .audio_vad import FRAME_MS, INPUT_SAMPLE_RATE, create_vad_backend
 from .config import Settings
+from .contract import SESSION_COOKIE_NAME, SESSION_COOKIE_SUFFIX
 from .mock_agent import MockAgentBridge
 from .pi_bridge import AgentBridge, PiDurableBridge, PiDurableError
 from .protocol import dumps
@@ -29,8 +30,8 @@ from .tts import OUTPUT_SAMPLE_RATE, TTSEngine, create_tts_engine
 
 log = logging.getLogger("voice_gateway")
 
-SESSION_COOKIE = "agent_session"
-_SESSION_COOKIE_SUFFIX = "agent-blueprint-session"
+SESSION_COOKIE = SESSION_COOKIE_NAME
+_SESSION_COOKIE_SUFFIX = SESSION_COOKIE_SUFFIX
 
 
 def session_cookie_value(token: str) -> str:

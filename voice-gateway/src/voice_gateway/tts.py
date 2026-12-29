@@ -19,12 +19,12 @@ import numpy as np
 
 from .audio_vad import float32_to_pcm16le
 from .config import Settings
+from .contract import OUTPUT_SAMPLE_RATE
 from .downloads import ensure_cached_file, revision_kwargs
 
 log = logging.getLogger(__name__)
 
 MLX_KOKORO_MODEL = "mlx-community/Kokoro-82M-bf16"
-OUTPUT_SAMPLE_RATE = 24000
 
 
 class TTSEngine(Protocol):

@@ -20,15 +20,12 @@
     GitFork,
     LoaderCircle,
     LogOut,
-    Monitor,
-    Moon,
     Plus,
     RefreshCw,
     RotateCcw,
     Settings,
     Sparkles,
     Square,
-    Sun,
     Wrench
   } from '@lucide/svelte';
   import Markdown from '$lib/components/Markdown.svelte';
@@ -43,36 +40,25 @@
   import * as Bubble from '$lib/components/ui/bubble';
   import * as Trace from '$lib/components/ui/trace';
   import * as Select from '$lib/components/ui/select';
-  import * as ToggleGroup from '$lib/components/ui/toggle-group';
   import ScrollArea from '$lib/components/AppScrollArea.svelte';
   import { Separator } from '$lib/components/ui/separator';
   import * as Sidebar from '$lib/components/ui/sidebar';
   import Sheet from '$lib/components/AppSheet.svelte';
   import { cn, formatBytes, formatTime } from '$lib/utils';
+  import type { FontPreset } from '$lib/font';
   import type { Palette } from '$lib/palette';
   import { assistantMessageStats, blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
-  import { splitVoiceReply } from '$lib/voice-reply';
-  import { applySkillMention, filterSkillMentions, findMention, type MentionQuery } from '$lib/skill-mention';
-  import { SLASH_COMMANDS, filterSlashCommands, findSlashQuery, parseSlashCommand, type SlashCommand } from '$lib/slash-commands';
-  import { readStoredModelSelection, storeModelSelection } from '$lib/model-selection';
+  import { splitWrittenAnswer } from '$lib/voice/written-answer';
   import {
     VOICE_CONTINUATION_KIND,
     voiceContinuationEntryText
   } from '$lib/voice/continuation-entry';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
-  import {
-    hiddenConversations as hiddenConversationSummaries,
-    readHiddenConversationIds,
-    storeHiddenConversationIds,
-    visibleConversations,
-    withHiddenId,
-    withoutHiddenId
-  } from '$lib/hidden-conversations';
+  import { ReactiveChatSession, SLASH_COMMANDS } from '$lib/chat/chat-session.svelte.ts';
+  import type { SlashCommand, SlashCommandResult } from '$lib/chat/chat-session.svelte.ts';
   import type {
     ArtifactInfo,
     ContentBlock,
-    ConversationSummary,
-    ConversationView,
     EntryRecord,
     MemoryItem,
     Message,
@@ -104,48 +90,66 @@
     content?: unknown;
   };
 
-  type ChatModel = { provider: string; providerName: string; id: string; name: string; thinkingLevels: string[] };
+  let atBottom = $state(true);
 
-  let conversations = $state<ConversationSummary[]>([]);
-  let selectedId = $state<number | null>(null);
-  let view = $state<ConversationView | null>(null);
+  const chat = new ReactiveChatSession({
+    onSelect: () => {
+      atBottom = true;
+      sidebar.setOpenMobile(false);
+      void refreshMemory();
+    },
+    onCompactSuccess: () => {
+      memoryOpen = false;
+    }
+  });
+
+  // Read-only aliases for template expressions; bindings to editable state
+  // (such as draft, model, and thinking level) go through `chat` directly.
+  const conversations = $derived(chat.conversations);
+  const selectedId = $derived(chat.selectedId);
+  const selectedSummary = $derived(chat.selectedSummary);
+  const skills = $derived(chat.skills);
+  const view = $derived(chat.view);
+  const loading = $derived(chat.loading);
+  const sending = $derived(chat.sending);
+  const forking = $derived(chat.forking);
+  const streamError = $derived(chat.streamError);
+  const chatModels = $derived(chat.chatModels);
+  const selectedModel = $derived(chat.selectedModel);
+  const thinkingLevel = $derived(chat.thinkingLevel);
+  const chosenModel = $derived(chat.chosenModel);
+  const modelProviders = $derived(chat.modelProviders);
+  const sidebarConversations = $derived(chat.sidebarConversations);
+  const hiddenList = $derived(chat.hiddenList);
+  const mentionSuggestions = $derived(chat.mentionSuggestions);
+  const mentionOpen = $derived(chat.mentionOpen);
+  const activeMentionIndex = $derived(chat.activeMentionIndex);
+  const slashQuery = $derived(chat.slashQuery);
+  const slashSuggestions = $derived(chat.slashSuggestions);
+  const slashOpen = $derived(chat.slashOpen);
+  const activeSlashIndex = $derived(chat.activeSlashIndex);
+  const composerPopup = $derived(chat.composerPopup);
+
   let memory = $state<MemoryItem[]>([]);
   let health = $state<{ agent: string; provider?: string; model: string } | null>(null);
-  let chatModels = $state<ChatModel[]>([]);
-  let selectedModel = $state('');
-  let thinkingLevel = $state('');
   let artifacts = $state<ArtifactInfo[]>([]);
-  let loading = $state(true);
-  let sending = $state(false);
-  let forking = $state(false);
-  let errorMessage = $state('');
-  let streamError = $state('');
-  let draft = $state('');
   let recentChatsOpen = $state(true);
   let settingsOpen = $state(false);
-  let hiddenIds = $state<Set<number>>(new Set());
   let hiddenConversationsOpen = $state(false);
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
   let skillsOpen = $state(false);
-  let skills = $state<SkillInfo[]>([]);
   let skillsLoading = $state(false);
   let helpOpen = $state(false);
   let modelMenuOpen = $state(false);
   let composerInput = $state<HTMLTextAreaElement | null>(null);
-  let mention = $state<MentionQuery | null>(null);
-  let mentionIndex = $state(0);
-  let mentionDismissed = $state(false);
-  let slashIndex = $state(0);
-  let slashDismissed = $state(false);
   // Tool calls, results, and reasoning are noise for most turns: hidden by
   // default, toggleable (and persisted) from the sidebar.
   const SHOW_TOOL_DETAILS_KEY = 'agent.chat.showToolDetails';
   let showToolDetails = $state(false);
   let copiedKey = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let atBottom = $state(true);
   let composerBox = $state<HTMLDivElement>();
   // Touch keyboards use Return for newlines; keep Enter-to-send for physical keyboards.
   let coarsePointer = $state(false);
@@ -157,21 +161,6 @@
     } catch {
       // Storage unavailable; choice still applies for this session.
     }
-  }
-
-  function hideConversation(id: number) {
-    hiddenIds = withHiddenId(hiddenIds, id);
-    storeHiddenConversationIds(hiddenIds);
-  }
-
-  function unhideConversation(id: number) {
-    hiddenIds = withoutHiddenId(hiddenIds, id);
-    storeHiddenConversationIds(hiddenIds);
-  }
-
-  function unhideAllConversations() {
-    hiddenIds = new Set();
-    storeHiddenConversationIds(hiddenIds);
   }
 
   async function openHiddenConversations() {
@@ -191,30 +180,32 @@
     settingsOpen = !settingsOpen;
   }
 
-  let eventSource: EventSource | null = null;
-
-  const themeOptions: Array<{ value: ThemePreference; label: string; icon: typeof Sun }> = [
-    { value: 'light', label: 'Light', icon: Sun },
-    { value: 'dark', label: 'Dark', icon: Moon },
-    { value: 'system', label: 'System', icon: Monitor }
+  const themeOptions: Array<{ value: ThemePreference; label: string }> = [
+    { value: 'light', label: 'Light' },
+    { value: 'dark', label: 'Dark' },
+    { value: 'system', label: 'System' }
   ];
   const paletteOptions: Array<{ value: Palette; label: string }> = [
+    { value: 'bubblegum', label: 'Bubblegum' },
+    { value: 'candyland', label: 'Candyland' },
     { value: 'catppuccin', label: 'Catppuccin' },
     { value: 'claude', label: 'Claude' },
+    { value: 'nature', label: 'Nature' },
     { value: 'neo-brutalism', label: 'Neo Brutalism' },
     { value: 'starry-night', label: 'Starry Night' },
-    { value: 'soft-pop', label: 'Soft Pop' }
+    { value: 'soft-pop', label: 'Soft Pop' },
+    { value: 'tangerine', label: 'Tangerine' }
+  ];
+  const fontOptions: Array<{ value: FontPreset; label: string }> = [
+    { value: 'jetbrains-mono', label: 'JetBrains Mono (Default)' },
+    { value: 'fira-code', label: 'Fira Code' },
+    { value: 'google-sans-code', label: 'Google Sans Code' },
+    { value: 'dm-mono', label: 'DM Mono' },
+    { value: 'geist-mono', label: 'Geist Mono' }
   ];
   let messagesEl: HTMLDivElement | undefined = $state();
   let wasBusy = false;
 
-  const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
-  const sidebarConversations = $derived(visibleConversations(conversations, hiddenIds));
-  const hiddenList = $derived(hiddenConversationSummaries(conversations, hiddenIds));
-  const chosenModel = $derived(chatModels.find((model) => `${model.provider}:${model.id}` === selectedModel));
-  const modelProviders = $derived(
-    Array.from(new Map(chatModels.map((model) => [model.provider, model.providerName])).entries())
-  );
   const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
@@ -229,28 +220,6 @@
       : []
   );
   const visibleEntries = $derived(entries.filter((entry) => entry.kind !== 'pi.system'));
-  const mentionSuggestions = $derived(
-    mention && !mentionDismissed ? filterSkillMentions(skills, mention.query) : []
-  );
-  const mentionOpen = $derived(mention !== null && !mentionDismissed && mentionSuggestions.length > 0);
-  const activeMentionIndex = $derived(
-    mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0
-  );
-  const slashQuery = $derived(findSlashQuery(draft));
-  const slashSuggestions = $derived(
-    slashQuery && !slashDismissed ? filterSlashCommands(slashQuery.query) : []
-  );
-  const slashOpen = $derived(slashQuery !== null && !slashDismissed && slashSuggestions.length > 0);
-  const activeSlashIndex = $derived(
-    slashSuggestions.length ? Math.min(slashIndex, slashSuggestions.length - 1) : 0
-  );
-  const composerPopup = $derived(
-    slashOpen
-      ? { id: 'slash-command-listbox', option: `slash-command-${activeSlashIndex}` }
-      : mentionOpen
-        ? { id: 'skill-mention-listbox', option: `skill-mention-${activeMentionIndex}` }
-        : null
-  );
   const showJumpToLatest = $derived(
     !atBottom && (Boolean(liveMessage) || busy || visibleEntries.length > 0)
   );
@@ -268,7 +237,7 @@
 
   $effect(() => {
     // Grow the composer with its content, like a chat prompt box.
-    draft;
+    chat.draft;
     const el = composerBox?.querySelector('textarea');
     if (!el) return;
     el.style.height = 'auto';
@@ -280,7 +249,7 @@
     if (isBusy !== wasBusy) {
       wasBusy = isBusy;
       if (!isBusy) {
-        void refreshConversations();
+        void chat.refreshConversations();
         void refreshMemory();
       }
     }
@@ -292,38 +261,25 @@
     } catch {
       showToolDetails = false;
     }
-    hiddenIds = readHiddenConversationIds();
+    chat.loadHiddenConversationIds();
     const pointerQuery = window.matchMedia('(pointer: coarse)');
     coarsePointer = pointerQuery.matches;
     const onPointerChange = (event: MediaQueryListEvent) => {
       coarsePointer = event.matches;
     };
     pointerQuery.addEventListener('change', onPointerChange);
-    void bootstrap();
+    void Promise.all([chat.bootstrap(), loadHealth(), refreshMemory()]);
     return () => {
       pointerQuery.removeEventListener('change', onPointerChange);
-      closeStream();
+      chat.destroy();
       clearTimeout(copyTimer);
     };
   });
 
-  async function bootstrap() {
-    await Promise.all([loadHealth(), loadChatModels(), refreshConversations(), refreshMemory(), refreshSkills()]);
-    loading = false;
-    if (conversations.length === 0) {
-      await newConversation();
-      return;
-    }
-    let saved = Number.NaN;
-    try {
-      saved = Number(localStorage.getItem('agent.selectedConversation'));
-    } catch {
-      saved = Number.NaN;
-    }
-    const target = conversations.find((c) => c.id === saved) ?? conversations[0];
-    // Opening a hidden chat brings it back to Recent chats.
-    if (hiddenIds.has(target.id)) unhideConversation(target.id);
-    selectConversation(target.id);
+  /* ------------------------ panel data + UI actions ----------------------- */
+
+  function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
   }
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -333,67 +289,11 @@
     return data;
   }
 
-  function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   async function loadHealth() {
     try {
       health = await api<{ agent: string; provider?: string; model: string }>('/api/health');
     } catch {
       // Header falls back to defaults.
-    }
-  }
-
-  async function loadChatModels() {
-    try {
-      const data = await api<{ models: ChatModel[]; defaultModel: { provider: string; modelId: string } }>('/api/chat-models');
-      chatModels = data.models;
-      const stored = readStoredModelSelection();
-      const storedModel = stored
-        ? chatModels.find((model) => `${model.provider}:${model.id}` === stored.model)
-        : undefined;
-      const initial = storedModel ?? chatModels.find(
-        (model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId
-      );
-      if (initial) {
-        selectedModel = `${initial.provider}:${initial.id}`;
-        thinkingLevel = stored && storedModel && initial.thinkingLevels.includes(stored.thinkingLevel)
-          ? stored.thinkingLevel
-          : initial.thinkingLevels.includes('high')
-            ? 'high'
-            : initial.thinkingLevels[0];
-      }
-    } catch (error) {
-      errorMessage = errorText(error);
-    }
-  }
-
-  function persistModelSelection() {
-    if (!selectedModel || !thinkingLevel) return;
-    storeModelSelection({ model: selectedModel, thinkingLevel });
-  }
-
-  function changeModel(value: string) {
-    selectedModel = value;
-    const model = chatModels.find((item) => `${item.provider}:${item.id}` === value);
-    if (model && !model.thinkingLevels.includes(thinkingLevel)) {
-      thinkingLevel = model.thinkingLevels.includes('high') ? 'high' : model.thinkingLevels[0];
-    }
-    persistModelSelection();
-  }
-
-  function changeThinkingLevel(value: string) {
-    thinkingLevel = value;
-    persistModelSelection();
-  }
-
-  async function refreshConversations() {
-    try {
-      const data = await api<{ conversations: ConversationSummary[] }>('/api/conversations');
-      conversations = data.conversations;
-    } catch (error) {
-      errorMessage = errorText(error);
     }
   }
 
@@ -406,241 +306,157 @@
     }
   }
 
-  function closeStream() {
-    eventSource?.close();
-    eventSource = null;
-    streamError = '';
-  }
-
-  function connectStream(id: number) {
-    closeStream();
-    const source = new EventSource(`/api/conversations/${id}/stream`);
-    eventSource = source;
-
-    source.addEventListener('snapshot', (event) => {
-      if (selectedId !== id) return;
-      const payload = parseEvent(event);
-      if (payload?.value) {
-        view = payload.value as ConversationView;
-        streamError = '';
-      }
-    });
-    source.addEventListener('update', (event) => {
-      if (selectedId !== id) return;
-      const payload = parseEvent(event);
-      if (payload?.value) {
-        view = payload.value as ConversationView;
-        streamError = '';
-      }
-    });
-    source.addEventListener('stream_error', (event) => {
-      const payload = parseEvent(event);
-      streamError = payload?.error ?? 'Stream error';
-    });
-    source.onerror = () => {
-      if (selectedId === id) streamError = 'Connection interrupted — reconnecting…';
-    };
-  }
-
-  function parseEvent(event: Event): any | null {
-    const data = (event as MessageEvent).data;
-    if (!data) return null;
+  async function refreshArtifacts() {
+    artifactsLoading = true;
     try {
-      return JSON.parse(data);
-    } catch {
-      return null;
-    }
-  }
-
-  function selectConversation(id: number) {
-    selectedId = id;
-    view = null;
-    streamError = '';
-    atBottom = true;
-    try {
-      localStorage.setItem('agent.selectedConversation', String(id));
-    } catch {
-      // Storage unavailable; selection still applies for this session.
-    }
-    connectStream(id);
-    sidebar.setOpenMobile(false);
-    void refreshMemory();
-  }
-
-  async function newConversation() {
-    errorMessage = '';
-    try {
-      const data = await api<{ id: number }>('/api/conversations', { method: 'POST' });
-      await refreshConversations();
-      selectConversation(data.id);
+      const data = await api<{ artifacts: ArtifactInfo[] }>('/api/artifacts');
+      artifacts = data.artifacts;
     } catch (error) {
-      errorMessage = errorText(error);
-    }
-  }
-
-  async function forkConversation(at: number) {
-    const id = selectedId;
-    if (!id || forking) return;
-    forking = true;
-    errorMessage = '';
-    try {
-      const data = await api<{ id: number }>(`/api/conversations/${id}/fork`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ at })
-      });
-      await refreshConversations();
-      selectConversation(data.id);
-    } catch (error) {
-      errorMessage = errorText(error);
+      chat.errorMessage = errorText(error);
     } finally {
-      forking = false;
+      artifactsLoading = false;
     }
+  }
+
+  async function openArtifacts() {
+    sidebar.setOpenMobile(false);
+    await tick();
+    artifactsOpen = true;
+    void refreshArtifacts();
+  }
+
+  async function openMemory() {
+    sidebar.setOpenMobile(false);
+    await tick();
+    void refreshMemory();
+    memoryOpen = true;
+  }
+
+  async function refreshSkills() {
+    skillsLoading = true;
+    try {
+      await chat.loadSkills();
+    } finally {
+      skillsLoading = false;
+    }
+  }
+
+  async function openSkills() {
+    sidebar.setOpenMobile(false);
+    await tick();
+    void refreshSkills();
+    skillsOpen = true;
+  }
+
+  function artifactUrl(path: string, inline = false): string {
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    return `/api/artifacts/${encoded}${inline ? '?inline=1' : ''}`;
+  }
+
+  async function logout() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      window.location.href = '/login';
+    }
+  }
+
+  async function copyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedKey = key;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copiedKey = null), 2000);
+    } catch {
+      // Clipboard unavailable; ignore.
+    }
+  }
+
+  /* ----------------------- session + composer wrappers -------------------- */
+
+  const selectConversation = (id: number) => chat.selectConversation(id);
+  const newConversation = () => chat.newConversation();
+  const forkConversation = (at: number) => chat.forkConversation(at);
+  const hideConversation = (id: number) => chat.hideConversation(id);
+  const unhideConversation = (id: number) => chat.unhideConversation(id);
+  const unhideAllConversations = () => chat.unhideAllConversations();
+  const changeModel = (value: string) => chat.changeModel(value);
+  const changeThinkingLevel = (value: string) => chat.changeThinkingLevel(value);
+  const abortRun = () => chat.abortRun();
+  const compactNow = () => chat.compactNow();
+
+  function applySlashResult(result: SlashCommandResult) {
+    if (result.action.type === 'model-menu') modelMenuOpen = true;
+    else if (result.action.type === 'help') helpOpen = true;
+    else if (result.focusComposer) focusComposer();
   }
 
   async function sendMessage() {
-    const command = parseSlashCommand(draft);
-    if (command) {
-      const known = SLASH_COMMANDS.find((item) => item.name === command.name);
-      if (known) {
-        await runSlashCommand(known, command.args);
-        return;
-      }
-    }
-    const content = draft.trim();
-    if (!content || !selectedId || sending || busy || !chosenModel || !thinkingLevel) return;
-    errorMessage = '';
-    sending = true;
-    try {
-      await api(`/api/conversations/${selectedId}/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          content,
-          model: { provider: chosenModel.provider, id: chosenModel.id },
-          thinkingLevel,
-          requestId: crypto.randomUUID()
-        })
-      });
-      draft = '';
-      mention = null;
-      mentionIndex = 0;
-      mentionDismissed = false;
-      slashIndex = 0;
-      slashDismissed = false;
+    const outcome = await chat.sendMessage();
+    if (outcome.slash) applySlashResult(outcome.slash);
+    if (outcome.sent) {
       atBottom = true;
       tick().then(() => {
         scrollToBottom();
         composerBox?.querySelector('textarea')?.focus();
       });
-      setTimeout(() => void refreshConversations(), 800);
-    } catch (error) {
-      errorMessage = errorText(error);
-    } finally {
-      sending = false;
     }
-  }
-
-  function refreshMention(resetDismissed = false) {
-    const el = composerInput;
-    if (!el) {
-      mention = null;
-      return;
-    }
-    if (resetDismissed) mentionDismissed = false;
-    const next = findMention(el.value, el.selectionStart ?? el.value.length);
-    if (mentionDismissed || !next) {
-      mention = null;
-      mentionIndex = 0;
-      return;
-    }
-    if (!mention || mention.start !== next.start || mention.end !== next.end || mention.query !== next.query) {
-      mentionIndex = 0;
-    }
-    mention = next;
-  }
-
-  function onComposerInput() {
-    slashDismissed = false;
-    slashIndex = 0;
-    refreshMention(true);
-  }
-
-  function onComposerKeyup(event: KeyboardEvent) {
-    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) refreshMention();
-  }
-
-  function cycleMention(delta: number) {
-    const count = mentionSuggestions.length;
-    if (!count) return;
-    mentionIndex = (activeMentionIndex + delta + count) % count;
-  }
-
-  function cycleSlash(delta: number) {
-    const count = slashSuggestions.length;
-    if (!count) return;
-    slashIndex = (activeSlashIndex + delta + count) % count;
-  }
-
-  function completeSlashCommand(command: SlashCommand) {
-    draft = `/${command.name}`;
-    slashDismissed = true;
-    slashIndex = 0;
-    mention = null;
-    void tick().then(() => {
-      composerInput?.focus();
-      const caret = draft.length;
-      composerInput?.setSelectionRange(caret, caret);
-    });
   }
 
   function focusComposer() {
     void tick().then(() => composerInput?.focus());
   }
 
+  function onComposerInput() {
+    const el = composerInput;
+    if (el) chat.onComposerInput(el.value, el.selectionStart ?? el.value.length);
+  }
+
+  function onComposerKeyup(event: KeyboardEvent) {
+    const el = composerInput;
+    if (el) chat.onComposerKeyup(event.key, el.value, el.selectionStart ?? el.value.length);
+  }
+
+  function onComposerClick() {
+    const el = composerInput;
+    if (el) chat.onComposerClick(el.value, el.selectionStart ?? el.value.length);
+  }
+
+  function onComposerBlur() {
+    chat.onComposerBlur();
+  }
+
+  function setMentionIndex(index: number) {
+    chat.setMentionIndex(index);
+  }
+
+  function setSlashIndex(index: number) {
+    chat.setSlashIndex(index);
+  }
+
+  function cycleMention(delta: number) {
+    chat.cycleMention(delta);
+  }
+
+  function cycleSlash(delta: number) {
+    chat.cycleSlash(delta);
+  }
+
+  function completeSlashCommand(command: SlashCommand) {
+    const result = chat.completeSlashCommand(command);
+    void tick().then(() => {
+      composerInput?.focus();
+      composerInput?.setSelectionRange(result.caret, result.caret);
+    });
+  }
+
   async function runSlashCommand(command: SlashCommand, args = '') {
-    slashDismissed = true;
-    slashIndex = 0;
-    if (args.trim()) {
-      errorMessage = `/${command.name} does not take arguments.`;
-      return;
-    }
-    draft = '';
-    mention = null;
-    mentionIndex = 0;
-    mentionDismissed = false;
-    errorMessage = '';
-    switch (command.name) {
-      case 'new':
-        await newConversation();
-        focusComposer();
-        break;
-      case 'compact':
-        await compactNow();
-        focusComposer();
-        break;
-      case 'stop':
-        if (busy) await abortRun();
-        focusComposer();
-        break;
-      case 'model':
-        if (!selectedModel) errorMessage = 'No models available.';
-        else modelMenuOpen = true;
-        break;
-      case 'help':
-        helpOpen = true;
-        break;
-    }
+    applySlashResult(await chat.runSlashCommand(command, args));
   }
 
   function selectMention(skill?: SkillInfo) {
-    const chosen = skill ?? mentionSuggestions[activeMentionIndex];
-    if (!mention || !chosen || !composerInput) return;
-    const result = applySkillMention(composerInput.value, mention, chosen.name);
-    draft = result.value;
-    mention = null;
-    mentionIndex = 0;
-    mentionDismissed = true;
+    const result = chat.selectMention(composerInput?.value ?? chat.draft, skill);
+    if (!result) return;
     void tick().then(() => {
       composerInput?.focus();
       composerInput?.setSelectionRange(result.caret, result.caret);
@@ -662,7 +478,7 @@
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        slashDismissed = true;
+        chat.dismissSlash();
         return;
       }
       const command = slashSuggestions[activeSlashIndex];
@@ -690,8 +506,7 @@
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        mention = null;
-        mentionDismissed = true;
+        chat.dismissMention();
         return;
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey)) {
@@ -707,103 +522,9 @@
     void sendMessage();
   }
 
-  async function abortRun() {
-    if (!selectedId) return;
-    try {
-      await api(`/api/conversations/${selectedId}/abort`, { method: 'POST' });
-    } catch (error) {
-      errorMessage = errorText(error);
-    }
-  }
-
-  async function compactNow() {
-    if (!selectedId) return;
-    errorMessage = '';
-    try {
-      await api(`/api/conversations/${selectedId}/compact`, { method: 'POST' });
-      memoryOpen = false;
-    } catch (error) {
-      errorMessage = errorText(error);
-    }
-  }
-
-  async function refreshArtifacts() {
-    artifactsLoading = true;
-    try {
-      const data = await api<{ artifacts: ArtifactInfo[] }>('/api/artifacts');
-      artifacts = data.artifacts;
-    } catch (error) {
-      errorMessage = errorText(error);
-    } finally {
-      artifactsLoading = false;
-    }
-  }
-
-  async function openArtifacts() {
-    sidebar.setOpenMobile(false);
-    await tick();
-    artifactsOpen = true;
-    void refreshArtifacts();
-  }
-
-  async function openMemory() {
-    sidebar.setOpenMobile(false);
-    await tick();
-    void refreshMemory();
-    memoryOpen = true;
-  }
-
-  async function refreshSkills() {
-    skillsLoading = true;
-    try {
-      const data = await api<{ skills: SkillInfo[] }>('/api/skills');
-      skills = data.skills;
-    } catch (error) {
-      errorMessage = errorText(error);
-    } finally {
-      skillsLoading = false;
-    }
-  }
-
-  async function openSkills() {
-    sidebar.setOpenMobile(false);
-    await tick();
-    void refreshSkills();
-    skillsOpen = true;
-  }
-
-  function artifactUrl(path: string, inline = false): string {
-    const encoded = path.split('/').map(encodeURIComponent).join('/');
-    return `/api/artifacts/${encoded}${inline ? '?inline=1' : ''}`;
-  }
-
-  async function logout() {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-    } finally {
-      window.location.href = '/login';
-    }
-  }
-
   function useSuggestion(text: string) {
-    draft = text;
-    mention = null;
-    mentionIndex = 0;
-    mentionDismissed = false;
-    slashIndex = 0;
-    slashDismissed = false;
+    chat.useSuggestion(text);
     composerBox?.querySelector('textarea')?.focus();
-  }
-
-  async function copyText(key: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copiedKey = key;
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => (copiedKey = null), 2000);
-    } catch {
-      // Clipboard unavailable; ignore.
-    }
   }
 
   /* ----------------------------- scroll helpers ----------------------------- */
@@ -859,6 +580,7 @@
     return messageText(message) || (message ? JSON.stringify(message) : '');
   }
 </script>
+
 
 <svelte:head>
   <title>{health?.agent ?? 'Agent'} · Chat</title>
@@ -918,13 +640,14 @@
       <Sidebar.MenuItem>
         <Sidebar.MenuButton
           size="lg"
+          class="group-data-[collapsible=icon]:justify-center"
           tooltipContent={health?.agent ?? 'Assistant'}
           onclick={() => {
             if (!sidebar.isMobile && sidebar.state === 'collapsed') sidebar.setOpen(true);
           }}
         >
-          <Bot class="text-primary" aria-hidden="true" />
-          <span class="truncate font-semibold tracking-tight">{health?.agent ?? 'Assistant'}</span>
+          <span class="shrink-0 text-base leading-none" aria-hidden="true">🪷</span>
+          <span class="truncate font-semibold tracking-tight group-data-[collapsible=icon]:hidden">{health?.agent ?? 'Assistant'}</span>
         </Sidebar.MenuButton>
       </Sidebar.MenuItem>
     </Sidebar.Menu>
@@ -996,40 +719,54 @@
               </Select.Content>
             </Select.Root>
           </div>
-          <fieldset>
-            <legend class="mb-1.5 text-xs font-medium text-muted-foreground">Appearance</legend>
-            <ToggleGroup.Root
-              type="single"
-              size="sm"
-              class="w-full"
-              bind:value={() => theme.preference, (value) => {
-                if (value === 'light' || value === 'dark' || value === 'system') theme.setPreference(value);
-              }}
-            >
-            {#each themeOptions as option (option.value)}
-              <ToggleGroup.Item value={option.value} class="flex-1">
-                <option.icon class="h-3.5 w-3.5" /> {option.label}
-              </ToggleGroup.Item>
-            {/each}
-            </ToggleGroup.Root>
-          </fieldset>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-xs font-medium text-muted-foreground">Font</span>
+            <Select.Root type="single" items={fontOptions} value={theme.font} onValueChange={(value) => theme.setFont(value)}>
+              <Select.Trigger class="w-full" aria-label="Font">
+                <Select.Value placeholder="Select a font" />
+              </Select.Trigger>
+              <Select.Content>
+                <Select.Group>
+                  {#each fontOptions as option (option.value)}
+                    <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
+                  {/each}
+                </Select.Group>
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-xs font-medium text-muted-foreground">Appearance</span>
+            <Select.Root type="single" items={themeOptions} value={theme.preference} onValueChange={(value) => theme.setPreference(value)}>
+              <Select.Trigger class="w-full" aria-label="Appearance">
+                <Select.Value placeholder="Select an appearance" />
+              </Select.Trigger>
+              <Select.Content>
+                <Select.Group>
+                  {#each themeOptions as option (option.value)}
+                    <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
+                  {/each}
+                </Select.Group>
+              </Select.Content>
+            </Select.Root>
+          </div>
           <div class="flex flex-col gap-1">
-            <Button variant="ghost" class="w-full justify-start" aria-pressed={showToolDetails} onclick={toggleToolDetails}>
-              {#if showToolDetails}<EyeOff class="h-4 w-4" />{:else}<Eye class="h-4 w-4" />{/if}
-              {showToolDetails ? 'Hide tool details' : 'Show tool details'}
+            <Button variant="ghost" class="-mx-2 justify-start px-2" aria-pressed={showToolDetails} onclick={toggleToolDetails}>
+              {#if showToolDetails}<EyeOff class="h-4 w-4 shrink-0" />{:else}<Eye class="h-4 w-4 shrink-0" />{/if}
+              <span class="flex-1 text-left">{showToolDetails ? 'Hide tool details' : 'Show tool details'}</span>
             </Button>
-            <Button variant="ghost" class="w-full justify-start" onclick={() => void openHiddenConversations()}>
-              <Archive class="h-4 w-4" />
-              <span class="flex-1 text-left">Hidden conversations</span>
+            <Button variant="ghost" class="-mx-2 justify-start px-2" onclick={() => void openHiddenConversations()}>
+              <Archive class="h-4 w-4 shrink-0" />
+              <span class="flex-1 text-left">Hidden chats</span>
               {#if hiddenList.length > 0}<Badge variant="secondary">{hiddenList.length}</Badge>{/if}
             </Button>
-            <Button variant="ghost" class="w-full justify-start" onclick={() => void logout()}>
-              <LogOut class="h-4 w-4" /> Sign out
+            <Button variant="ghost" class="-mx-2 justify-start px-2" onclick={() => void logout()}>
+              <LogOut class="h-4 w-4 shrink-0" />
+              <span class="flex-1 text-left">Sign out</span>
             </Button>
           </div>
         </div>
       </Collapsible.Content>
-      <Sidebar.Menu class="px-2 py-2">
+      <Sidebar.Menu class="py-2">
         <Sidebar.MenuItem>
           <Sidebar.MenuButton tooltipContent="Settings" isActive={settingsOpen} onclick={toggleSettings}>
             <Settings />
@@ -1044,7 +781,7 @@
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
   {@const text = messageText(message)}
-  {@const reply = splitVoiceReply(text)}
+  {@const reply = splitWrittenAnswer(text)}
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
   {@const stats = assistantMessageStats(message, chatModels)}
@@ -1184,7 +921,7 @@
         <MessageUI.Content>
         {@render assistantMessage(message, false)}
         {#if messageText(message)}
-          {@const reply = splitVoiceReply(messageText(message))}
+          {@const reply = splitWrittenAnswer(messageText(message))}
           {@const copyContent =
             reply.gist && reply.detail
               ? `${reply.gist}\n\n${reply.detail}`
@@ -1293,7 +1030,7 @@
 </Sheet>
 
 <!-- Hidden conversations drawer -->
-<Sheet bind:open={hiddenConversationsOpen} side="right" title="Hidden conversations" class="claude-theme max-w-md">
+<Sheet bind:open={hiddenConversationsOpen} side="right" title="Hidden chats" class="claude-theme max-w-md">
   {#snippet titleIcon()}
     <Archive class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
   {/snippet}
@@ -1501,10 +1238,10 @@
 
     </header>
 
-    {#if errorMessage}
+    {#if chat.errorMessage}
       <div class="flex items-center justify-between gap-3 border-b bg-destructive/10 px-4 py-2 text-xs text-destructive">
-        <span class="min-w-0 break-words">{errorMessage}</span>
-        <button type="button" class="shrink-0 font-medium underline" onclick={() => (errorMessage = '')}>
+        <span class="min-w-0 break-words">{chat.errorMessage}</span>
+        <button type="button" class="shrink-0 font-medium underline" onclick={() => (chat.errorMessage = '')}>
           dismiss
         </button>
       </div>
@@ -1716,7 +1453,7 @@
                     index === activeSlashIndex && 'bg-accent text-accent-foreground'
                   )}
                   onmousedown={(event) => event.preventDefault()}
-                  onmouseenter={() => (slashIndex = index)}
+                  onmouseenter={() => setSlashIndex(index)}
                   onclick={() => void runSlashCommand(command)}
                 >
                   <span class="shrink-0 font-mono text-sm">/{command.name}</span>
@@ -1742,7 +1479,7 @@
                     index === activeMentionIndex && 'bg-accent text-accent-foreground'
                   )}
                   onmousedown={(event) => event.preventDefault()}
-                  onmouseenter={() => (mentionIndex = index)}
+                  onmouseenter={() => setMentionIndex(index)}
                   onclick={() => selectMention(skill)}
                 >
                   <span class="shrink-0 font-mono text-sm">@{skill.name}</span>
@@ -1757,19 +1494,12 @@
             <InputGroup.Root class="rounded-[1.5rem] border-border/80 bg-popover shadow-sm">
               <InputGroup.Textarea
                 bind:ref={composerInput}
-                bind:value={draft}
+                bind:value={chat.draft}
                 oninput={onComposerInput}
                 onkeydown={onComposerKeydown}
                 onkeyup={onComposerKeyup}
-                onclick={() => {
-                  slashDismissed = false;
-                  slashIndex = 0;
-                  refreshMention(true);
-                }}
-                onblur={() => {
-                  mention = null;
-                  slashDismissed = true;
-                }}
+                onclick={onComposerClick}
+                onblur={onComposerBlur}
                 aria-expanded={composerPopup !== null}
                 aria-controls={composerPopup?.id}
                 aria-activedescendant={composerPopup?.option}
@@ -1830,7 +1560,7 @@
                       <Square />
                     </InputGroup.Button>
                   {/if}
-                  <InputGroup.Button type="submit" variant="default" size="icon-sm" class="rounded-full" disabled={!selectedId || !draft.trim() || sending || busy || !chosenModel || !thinkingLevel} aria-label="Send message" title="Send">
+                  <InputGroup.Button type="submit" variant="default" size="icon-sm" class="rounded-full" disabled={!selectedId || !chat.draft.trim() || sending || busy || !chosenModel || !thinkingLevel} aria-label="Send message" title="Send">
                     {#if sending}<LoaderCircle class="animate-spin" />{:else}<ArrowUp />{/if}
                   </InputGroup.Button>
                 </div>

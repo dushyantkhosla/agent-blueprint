@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { SESSION_COOKIE_NAME, SESSION_COOKIE_SUFFIX } from '../voice/contract.ts';
 
-export const SESSION_COOKIE = 'agent_session';
+export const SESSION_COOKIE = SESSION_COOKIE_NAME;
 const DEFAULT_DEV_TOKEN = 'dev-token-change-me';
 
 /** Refuse to run with a missing or public default token in production. */
@@ -37,7 +38,7 @@ export function verifyRawToken(candidate: string): boolean {
 
 /** Cookie stores a derived opaque value, never the raw PWA_AUTH_TOKEN. */
 export function sessionCookieValue(): string {
-  return createHash('sha256').update(`${expectedToken()}:agent-blueprint-session`).digest('hex');
+  return createHash('sha256').update(`${expectedToken()}:${SESSION_COOKIE_SUFFIX}`).digest('hex');
 }
 
 export function verifySessionCookie(value: string | undefined): boolean {

@@ -72,18 +72,7 @@ class CommandSupervisor:
             self._cancel_event.set()
 
     async def emit(self, event: dict[str, Any]) -> bool:
-        if self._broken_pipe:
-            return False
-        data = encode_event(event)
-        async with self._write_lock:
-            try:
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
-            except (BrokenPipeError, OSError):
-                self._broken_pipe = True
-                self.request_cancel("shutdown")
-                return False
-        return True
+        return await self._emit_encoded_line(encode_event(event))
 
     async def _emit_output_text(self, text: str) -> None:
         # Output limits are enforced only after credential/token redaction by

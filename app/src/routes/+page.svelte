@@ -60,7 +60,7 @@
 <div class="claude-theme flex min-h-dvh flex-col bg-background text-foreground">
   <header class="flex h-12 shrink-0 items-center gap-2 px-2 sm:px-3">
     <div class="flex min-w-0 flex-1 items-center gap-2 pl-1">
-      <span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+      <span class="shrink-0 text-base leading-none" aria-hidden="true">🪷</span>
       <span class="truncate text-sm font-medium">{health?.agent ?? 'Assistant'}</span>
     </div>
 

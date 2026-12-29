@@ -6,6 +6,8 @@ WORKDIR /app
 COPY app/package.json app/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY app/ ./
+# app/src/lib/voice/contract.ts imports ../../../../contracts/voice-contract.json.
+COPY contracts/voice-contract.json /contracts/voice-contract.json
 RUN npm run build
 
 # ---------- production dependencies ----------

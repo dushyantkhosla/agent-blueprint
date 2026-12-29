@@ -18,14 +18,12 @@ from typing import Literal, Protocol
 import numpy as np
 
 from .config import Settings
+from .contract import FRAME_BYTES, FRAME_DURATION_MS, FRAME_SAMPLES, INPUT_SAMPLE_RATE
 from .downloads import ensure_cached_file
 
 log = logging.getLogger(__name__)
 
-INPUT_SAMPLE_RATE = 16000
-FRAME_SAMPLES = 512
-FRAME_BYTES = FRAME_SAMPLES * 2
-FRAME_MS = 32
+FRAME_MS = FRAME_DURATION_MS
 
 
 def pcm16le_to_float32(pcm: bytes) -> np.ndarray:
@@ -93,7 +91,10 @@ class SileroOnnxVad:
 
     def probability(self, pcm_frame: bytes) -> float:
         if len(pcm_frame) != FRAME_BYTES:
-            raise ValueError(f"Silero expects {FRAME_BYTES} bytes (512 samples @16 kHz), got {len(pcm_frame)}")
+            raise ValueError(
+                f"Silero expects {FRAME_BYTES} bytes "
+                f"({FRAME_SAMPLES} samples @{INPUT_SAMPLE_RATE // 1000} kHz), got {len(pcm_frame)}"
+            )
         samples = pcm16le_to_float32(pcm_frame).reshape(1, FRAME_SAMPLES)
         sr = np.array(INPUT_SAMPLE_RATE, dtype=np.int64)
         model_input = np.concatenate([self._context, samples], axis=1)

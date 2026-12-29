@@ -1,0 +1,474 @@
+{
+  "version": 1,
+  "marker_placeholder": "{marker}",
+  "vectors": [
+    {
+      "name": "plain-markerless",
+      "raw": "Plain answer with **markdown**.\n\n- one\n- two",
+      "hasMarker": false,
+      "gist": null,
+      "detail": "Plain answer with **markdown**.\n\n- one\n- two",
+      "sections": [
+        [
+          "gist",
+          "Plain answer with **markdown**.\n\n- one\n- two"
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": false,
+        "spoken": [
+          "Plain answer with markdown.",
+          "one",
+          "two"
+        ],
+        "detail_sentences": [],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "basic-split",
+      "raw": "I fixed it. Tests pass.\n{marker}\nI changed `parser.py`.",
+      "hasMarker": true,
+      "gist": "I fixed it. Tests pass.",
+      "detail": "I changed `parser.py`.",
+      "sections": [
+        [
+          "gist",
+          "I fixed it. Tests pass."
+        ],
+        [
+          "detail",
+          "I changed `parser.py`."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "I fixed it.",
+          "Tests pass."
+        ],
+        "detail_sentences": [
+          "I changed a file."
+        ],
+        "detail_continuation": "I changed"
+      }
+    },
+    {
+      "name": "backtick-fence-info",
+      "raw": "Before the code.\n```markdown\n{marker}\nstill code\n```\nAfter the code.\n{marker}\nDetail text.",
+      "hasMarker": true,
+      "gist": "Before the code.\n```markdown\n{marker}\nstill code\n```\nAfter the code.",
+      "detail": "Detail text.",
+      "sections": [
+        [
+          "gist",
+          "Before the code.\n```markdown\n{marker}\nstill code\n```\nAfter the code."
+        ],
+        [
+          "detail",
+          "Detail text."
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        29
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Before the code.",
+          "I've written the code in the transcript.",
+          "After the code."
+        ],
+        "detail_sentences": [
+          "Detail text."
+        ],
+        "detail_continuation": "Detail text."
+      }
+    },
+    {
+      "name": "tilde-fence-info",
+      "raw": "Before.\n~~~python\n{marker}\ncode line\n~~~\nAfter.\n{marker}\nDetail.",
+      "hasMarker": true,
+      "gist": "Before.\n~~~python\n{marker}\ncode line\n~~~\nAfter.",
+      "detail": "Detail.",
+      "sections": [
+        [
+          "gist",
+          "Before.\n~~~python\n{marker}\ncode line\n~~~\nAfter."
+        ],
+        [
+          "detail",
+          "Detail."
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        18
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Before.",
+          "I've written the code in the transcript.",
+          "After."
+        ],
+        "detail_sentences": [
+          "Detail."
+        ],
+        "detail_continuation": "Detail."
+      }
+    },
+    {
+      "name": "indented-fence",
+      "raw": "Before.\n   ```\n{marker}\ncode\n   ```\nAfter.\n{marker}\nDetail.",
+      "hasMarker": true,
+      "gist": "Before.\n   ```\n{marker}\ncode\n   ```\nAfter.",
+      "detail": "Detail.",
+      "sections": [
+        [
+          "gist",
+          "Before.\n   ```\n{marker}\ncode\n   ```\nAfter."
+        ],
+        [
+          "detail",
+          "Detail."
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        15
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Before.",
+          "I've written the code in the transcript.",
+          "After."
+        ],
+        "detail_sentences": [
+          "Detail."
+        ],
+        "detail_continuation": "Detail."
+      }
+    },
+    {
+      "name": "over-indented-fence-is-not-a-fence",
+      "raw": "Before.\n    ```\n{marker}\nNot code.\nAfter.",
+      "hasMarker": true,
+      "gist": "Before.\n    ```",
+      "detail": "Not code.\nAfter.",
+      "sections": [
+        [
+          "gist",
+          "Before.\n    ```"
+        ],
+        [
+          "detail",
+          "Not code.\nAfter."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Before."
+        ],
+        "detail_sentences": [
+          "Not code.",
+          "After."
+        ],
+        "detail_continuation": "Not code."
+      }
+    },
+    {
+      "name": "unclosed-fence-gist",
+      "raw": "Before.\n```\n{marker}\nstill code without closing fence",
+      "hasMarker": false,
+      "gist": null,
+      "detail": "Before.\n```\n{marker}\nstill code without closing fence",
+      "sections": [
+        [
+          "gist",
+          "Before.\n```\n{marker}\nstill code without closing fence"
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        12
+      ],
+      "gateway": {
+        "marker_seen": false,
+        "spoken": [
+          "Before.",
+          "I've written the code in the transcript."
+        ],
+        "detail_sentences": [],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "unclosed-fence-detail",
+      "raw": "Gist here.\n{marker}\nDetail intro.\n```\n{marker}\nstill code without closing fence",
+      "hasMarker": true,
+      "gist": "Gist here.",
+      "detail": "Detail intro.\n```\n{marker}\nstill code without closing fence",
+      "sections": [
+        [
+          "gist",
+          "Gist here."
+        ],
+        [
+          "detail",
+          "Detail intro.\n```\n{marker}\nstill code without closing fence"
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        46
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Gist here."
+        ],
+        "detail_sentences": [
+          "Detail intro.",
+          "I've written the code in the transcript."
+        ],
+        "detail_continuation": "Detail intro."
+      }
+    },
+    {
+      "name": "crlf-padded-marker",
+      "raw": "Spoken gist here.\r\n  {marker}  \r\nDetail sentence here.",
+      "hasMarker": true,
+      "gist": "Spoken gist here.",
+      "detail": "Detail sentence here.",
+      "sections": [
+        [
+          "gist",
+          "Spoken gist here."
+        ],
+        [
+          "detail",
+          "Detail sentence here."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Spoken gist here."
+        ],
+        "detail_sentences": [
+          "Detail sentence here."
+        ],
+        "detail_continuation": "Detail sentence here."
+      }
+    },
+    {
+      "name": "stray-tag-lines-and-later-markers",
+      "raw": "[[voice]]\nGist one.\n{marker}\n[[voice]]\nDetail one.\n  {marker}  \nDetail two.",
+      "hasMarker": true,
+      "gist": "Gist one.",
+      "detail": "Detail one.\nDetail two.",
+      "sections": [
+        [
+          "gist",
+          "Gist one."
+        ],
+        [
+          "detail",
+          "Detail one.\n                    \nDetail two."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Gist one."
+        ],
+        "detail_sentences": [
+          "Detail one.",
+          "Detail two."
+        ],
+        "detail_continuation": "Detail one."
+      }
+    },
+    {
+      "name": "marker-first",
+      "raw": "{marker}\nFirst detail.\n  {marker}  \nSecond detail.",
+      "hasMarker": true,
+      "gist": null,
+      "detail": "First detail.\nSecond detail.",
+      "sections": [
+        [
+          "detail",
+          "First detail.\n                    \nSecond detail."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [],
+        "detail_sentences": [
+          "First detail.",
+          "Second detail."
+        ],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "trailing-partial-marker",
+      "raw": "All done here.\n[[voice-det",
+      "hasMarker": false,
+      "gist": null,
+      "detail": "All done here.\n",
+      "sections": [
+        [
+          "gist",
+          "All done here."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": false,
+        "spoken": [
+          "All done here."
+        ],
+        "detail_sentences": [],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "trailing-full-marker",
+      "raw": "All done here.\n{marker}",
+      "hasMarker": true,
+      "gist": "All done here.",
+      "detail": "",
+      "sections": [
+        [
+          "gist",
+          "All done here."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "All done here."
+        ],
+        "detail_sentences": [],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "longer-closer-with-trailing-spaces",
+      "raw": "Before.\n```\n{marker}\ncode\n````  \nAfter.\n{marker}\nDetail.",
+      "hasMarker": true,
+      "gist": "Before.\n```\n{marker}\ncode\n````  \nAfter.",
+      "detail": "Detail.",
+      "sections": [
+        [
+          "gist",
+          "Before.\n```\n{marker}\ncode\n````  \nAfter."
+        ],
+        [
+          "detail",
+          "Detail."
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        12
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Before.",
+          "I've written the code in the transcript.",
+          "After."
+        ],
+        "detail_sentences": [
+          "Detail."
+        ],
+        "detail_continuation": "Detail."
+      }
+    },
+    {
+      "name": "fence-in-detail",
+      "raw": "Gist here.\n{marker}\nDetail before code.\n```text\n{marker}\ncode line\n```\nDetail after code.",
+      "hasMarker": true,
+      "gist": "Gist here.",
+      "detail": "Detail before code.\n```text\n{marker}\ncode line\n```\nDetail after code.",
+      "sections": [
+        [
+          "gist",
+          "Gist here."
+        ],
+        [
+          "detail",
+          "Detail before code.\n```text\n{marker}\ncode line\n```\nDetail after code."
+        ]
+      ],
+      "maskedMarkerOffsets": [
+        56
+      ],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [
+          "Gist here."
+        ],
+        "detail_sentences": [
+          "Detail before code.",
+          "I've written the code in the transcript.",
+          "Detail after code."
+        ],
+        "detail_continuation": "Detail before code."
+      }
+    },
+    {
+      "name": "whitespace-only-gist",
+      "raw": "  \n\n\t\n  {marker}  \nDetail one. Detail two.",
+      "hasMarker": true,
+      "gist": null,
+      "detail": "Detail one. Detail two.",
+      "sections": [
+        [
+          "detail",
+          "Detail one. Detail two."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": true,
+        "spoken": [],
+        "detail_sentences": [
+          "Detail one.",
+          "Detail two."
+        ],
+        "detail_continuation": null
+      }
+    },
+    {
+      "name": "partial-marker-followed-by-newline",
+      "raw": "All done here.\n[[voice-det\nNext line.",
+      "hasMarker": false,
+      "gist": null,
+      "detail": "All done here.\n[[voice-det\nNext line.",
+      "sections": [
+        [
+          "gist",
+          "All done here.\n[[voice-det\nNext line."
+        ]
+      ],
+      "maskedMarkerOffsets": [],
+      "gateway": {
+        "marker_seen": false,
+        "spoken": [
+          "All done here.",
+          "[[voice-det Next line."
+        ],
+        "detail_sentences": [],
+        "detail_continuation": null
+      }
+    }
+  ]
+}

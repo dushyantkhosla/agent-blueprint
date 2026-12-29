@@ -71,8 +71,9 @@ services:
   # voice-gateway/compose.yaml remains only for standalone mock development.
   voice-gateway:
     build:
-      context: ./voice-gateway
-      dockerfile: Dockerfile
+      # Repo root context: the gateway image bakes contracts/voice-contract.json.
+      context: .
+      dockerfile: voice-gateway/Dockerfile
     image: voice-gateway:local
     container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-voice-gateway
     init: true

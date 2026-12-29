@@ -29,7 +29,14 @@ fi
 # projects on 5173 do not collide.
 APP_PORT="${DEV_PORT:-5173}"
 port_in_use() {
-  lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+  # lsof (macOS) preferred; ss (Linux) fallback — minimal servers may lack lsof.
+  if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -Eq ":$1[[:space:]]"; then
+    return 0
+  fi
+  return 1
 }
 while port_in_use "$APP_PORT"; do
   APP_PORT=$((APP_PORT + 1))
@@ -57,7 +64,7 @@ docker volume create voice-gateway_pi_durable_socket >/dev/null
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
 }
-DEPS_HASH="$(cat voice-gateway/Dockerfile voice-gateway/pyproject.toml voice-gateway/uv.lock | sha256 | awk '{print $1}')"
+DEPS_HASH="$(cat voice-gateway/Dockerfile voice-gateway/pyproject.toml voice-gateway/uv.lock contracts/voice-contract.json | sha256 | awk '{print $1}')"
 STAMP_FILE="$DATA_DIR/.voice-gateway-image.hash"
 worker_deps_hash() {
   {

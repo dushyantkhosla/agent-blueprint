@@ -15,9 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from .contract import VOICE_DETAIL_MARKER
 from .text_sanitizer import SpeechTextChunker, SpokenChunk
-
-VOICE_DETAIL_MARKER = "[[voice-detail]]"
 # A stray voice-tag line is hidden like a later marker line but is not a
 # boundary (the real model occasionally echoes this tag before the gist).
 VOICE_TAG_LINE = "[[voice]]"

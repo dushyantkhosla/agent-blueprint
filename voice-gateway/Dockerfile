@@ -28,14 +28,16 @@ RUN apt-get update \
     && chown -R gateway:gateway /app /models /opt/venv
 
 WORKDIR /app
-COPY --chown=gateway:gateway pyproject.toml uv.lock README.md ./
+# Build context is the repo root so the shared Voice contract can be baked in.
+COPY --chown=gateway:gateway voice-gateway/pyproject.toml voice-gateway/uv.lock voice-gateway/README.md ./
 
 # Install third-party dependencies first for layer caching. The project itself
 # is installed after source is copied.
 RUN uv sync --frozen --no-dev --extra onnx --no-install-project
 
-COPY --chown=gateway:gateway src ./src
-COPY --chown=gateway:gateway static ./static
+COPY --chown=gateway:gateway voice-gateway/src ./src
+COPY --chown=gateway:gateway voice-gateway/static ./static
+COPY --chown=gateway:gateway contracts/voice-contract.json /contracts/voice-contract.json
 
 RUN uv sync --frozen --no-dev --extra onnx
 

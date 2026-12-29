@@ -1,8 +1,10 @@
 /* Pure chat-message validation for the conversation messages route.
- * No external imports: safe to unit-test with plain Node, no SvelteKit needed. */
+ * Only imports the browser-safe Voice contract module: no SvelteKit needed. */
 
-/** Maximum chat message length in characters. */
-export const MAX_MESSAGE_CHARS = 12_000;
+import { MESSAGE_MAX_CHARS } from '../voice/contract.ts';
+
+/** Maximum chat message length in characters, from the Voice contract. */
+export const MAX_MESSAGE_CHARS = MESSAGE_MAX_CHARS;
 
 export type MessageContentValidation =
   | { ok: true; content: string }

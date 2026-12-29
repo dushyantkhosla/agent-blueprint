@@ -27,7 +27,9 @@
       }
       const params = new URLSearchParams(window.location.search);
       const next = params.get('next');
-      await goto(next && next.startsWith('/') ? next : '/', { replaceState: true });
+      const target =
+        next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+      await goto(target, { replaceState: true });
     } catch {
       error = 'Network error — is the agent server running?';
     } finally {

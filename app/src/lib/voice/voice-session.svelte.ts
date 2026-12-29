@@ -8,7 +8,16 @@
  * level, playback level) and calls connect/retry.
  */
 
-import type { VoiceSentenceSection, VoiceSentenceSpan } from './reply-display.ts';
+import {
+  AUDIO_FRAME_SAMPLES,
+  AUDIO_INPUT_SAMPLE_RATE,
+  AUDIO_OUTPUT_SAMPLE_RATE,
+  isClientFrameType,
+  isGatewayFrameType,
+  type ClientFrameType,
+  type GatewayFrameType
+} from './contract.ts';
+import type { VoiceSentenceSection, VoiceSentenceSpan } from './written-answer.ts';
 
 export { type VoiceSentenceSection, type VoiceSentenceSpan };
 
@@ -314,7 +323,9 @@ export class VoiceSession {
   }
 
   private handleFrame(frame: Record<string, unknown>): void {
-    const type = String(frame.type ?? '');
+    const rawType = String(frame.type ?? '');
+    if (!isGatewayFrameType(rawType)) return;
+    const type: GatewayFrameType = rawType;
     switch (type) {
       case 'session':
         break;
@@ -532,7 +543,8 @@ export class VoiceSession {
     }
   }
 
-  private sendJson(payload: Record<string, unknown>): boolean {
+  private sendJson(payload: { type: ClientFrameType; [key: string]: unknown }): boolean {
+    if (!isClientFrameType(payload.type)) return false;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
       this.ws.send(JSON.stringify(payload));
@@ -731,7 +743,7 @@ export class VoiceSession {
     }
     try {
       try {
-        this.micCtx = new AC({ sampleRate: 16000 });
+        this.micCtx = new AC({ sampleRate: AUDIO_INPUT_SAMPLE_RATE });
       } catch {
         this.micCtx = new AC();
       }
@@ -746,7 +758,9 @@ export class VoiceSession {
         return 'error';
       }
       this.micSource = this.micCtx.createMediaStreamSource(this.micStream);
-      this.micNode = new AudioWorkletNode(this.micCtx, 'pcm-capture');
+      this.micNode = new AudioWorkletNode(this.micCtx, 'pcm-capture', {
+        processorOptions: { frameSamples: AUDIO_FRAME_SAMPLES }
+      });
       this.micNode.port.onmessage = (event: MessageEvent<Float32Array>) => this.onWorkletChunk(event.data);
       this.micSource.connect(this.micNode);
       return 'ready';
@@ -793,15 +807,13 @@ export class VoiceSession {
     this.level = 0;
   }
 
-  private flushCapture(): void {
-    this.micOutBuf = new Float32Array(0);
-    this.level = 0;
-  }
-
   private onWorkletChunk(samples: Float32Array): void {
     if (!this.listening || !this.connected || !this.wantConnected) return;
-    const sampleRate = this.micCtx?.sampleRate ?? 16000;
-    const mono = sampleRate === 16000 ? samples : this.resampleLinear(samples, sampleRate, 16000);
+    const sampleRate = this.micCtx?.sampleRate ?? AUDIO_INPUT_SAMPLE_RATE;
+    const mono =
+      sampleRate === AUDIO_INPUT_SAMPLE_RATE
+        ? samples
+        : this.resampleLinear(samples, sampleRate, AUDIO_INPUT_SAMPLE_RATE);
     let sum = 0;
     for (let i = 0; i < mono.length; i++) sum += mono[i]! * mono[i]!;
     const rms = Math.sqrt(sum / Math.max(1, mono.length));
@@ -811,9 +823,9 @@ export class VoiceSession {
     joined.set(this.micOutBuf, 0);
     joined.set(mono, this.micOutBuf.length);
     let offset = 0;
-    while (joined.length - offset >= 512) {
-      this.sendPcm(joined.subarray(offset, offset + 512));
-      offset += 512;
+    while (joined.length - offset >= AUDIO_FRAME_SAMPLES) {
+      this.sendPcm(joined.subarray(offset, offset + AUDIO_FRAME_SAMPLES));
+      offset += AUDIO_FRAME_SAMPLES;
     }
     this.micOutBuf = joined.slice(offset);
   }
@@ -882,7 +894,7 @@ export class VoiceSession {
     if (!this.listening) return;
     this.listening = false;
     this.userSpeechActive = false;
-    this.flushCapture();
+    this.stopCaptureSilently();
     this.sendJson({ type: 'listen_stop' });
     this.releaseMic();
     if (this.status === 'listening') this.status = 'transcribing';
@@ -928,7 +940,7 @@ export class VoiceSession {
         return false;
       }
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-      this.flushCapture();
+      this.stopCaptureSilently();
       this.listening = true;
       this.userSpeechActive = false;
       this.status = 'listening';
@@ -955,7 +967,7 @@ export class VoiceSession {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return null;
     try {
-      this.playbackCtx = new AC({ sampleRate: 24000 });
+      this.playbackCtx = new AC({ sampleRate: AUDIO_OUTPUT_SAMPLE_RATE });
     } catch {
       try {
         this.playbackCtx = new AC();
@@ -1060,7 +1072,7 @@ export class VoiceSession {
     this.openSegment = {
       generation,
       segment_id: Number(frame.segment_id ?? 0),
-      sample_rate: Number(frame.sample_rate ?? 24000),
+      sample_rate: Number(frame.sample_rate ?? AUDIO_OUTPUT_SAMPLE_RATE),
       sentence_id:
         typeof sentenceId === 'number' && Number.isInteger(sentenceId) ? sentenceId : null,
       chunks: []

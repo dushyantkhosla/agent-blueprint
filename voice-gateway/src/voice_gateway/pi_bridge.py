@@ -26,12 +26,13 @@ from typing import Any, AsyncIterator, Literal, Protocol, Union
 import httpx
 
 from .config import Settings
+from .contract import VOICE_CONTINUATION_ENTRY_KIND
 
 log = logging.getLogger(__name__)
 
 # Display-only Pi Durable entry kind for spoken playback continuations. It has
 # no model message, so it is shown in the transcript and never reaches the model.
-VOICE_CONTINUATION_KIND = "app.voice-continuation"
+VOICE_CONTINUATION_KIND = VOICE_CONTINUATION_ENTRY_KIND
 
 
 class PiDurableError(RuntimeError):

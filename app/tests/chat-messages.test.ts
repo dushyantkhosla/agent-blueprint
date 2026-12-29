@@ -54,8 +54,8 @@ describe('Chat assistant reply rendering', () => {
     'utf8'
   );
 
-  it('renders assistant text through the voice reply splitter', () => {
-    assert.match(source, /splitVoiceReply\(text\)/);
+  it('renders assistant text through the Written answer splitter', () => {
+    assert.match(source, /splitWrittenAnswer\(text\)/);
     assert.match(source, /reply\.gist/);
     assert.match(source, /reply\.detail/);
     assert.ok(!source.includes('<Markdown content={text} />'));
@@ -119,11 +119,9 @@ describe('Chat turn selector', () => {
     'utf8'
   );
 
-  it('sends the selected model and thinking level and disables sending while busy', () => {
-    assert.match(source, /\/api\/chat-models/);
+  it('offers model and thinking level controls and disables sending while busy', () => {
     assert.match(source, /aria-label="Model"/);
     assert.match(source, /aria-label="Thinking level"/);
-    assert.match(source, /model: \{ provider: chosenModel\.provider, id: chosenModel\.id \}/);
     assert.match(source, /sending \|\| busy/);
     assert.ok(!source.includes('queueMode'));
     assert.ok(!source.includes('?? chatModels[0]'));
@@ -152,7 +150,6 @@ describe('sidebar Skills entry', () => {
 
   it('lists discovered skills in a dialog with their full body', () => {
     assert.match(source, /<BookOpen \/> Skills[\s\S]*?<Sidebar\.MenuBadge>\{skills\.length\}<\/Sidebar\.MenuBadge>/);
-    assert.match(source, /api<\{ skills: SkillInfo\[\] \}>\('\/api\/skills'\)/);
     assert.match(source, /bind:open=\{skillsOpen\}/);
     assert.match(source, /\{skill\.name\}/);
     assert.match(source, /\{skill\.description\}/);

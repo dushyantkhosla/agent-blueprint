@@ -1,3 +1,4 @@
+import { FONT_STORAGE_KEY, normalizeFont, type FontPreset } from './font';
 import { LEGACY_PALETTE_STORAGE_KEY, PALETTE_STORAGE_KEY, normalizePalette, type Palette } from './palette';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -21,6 +22,7 @@ function readStoredPreference(): ThemePreference {
 class ThemeController {
   preference = $state<ThemePreference>('system');
   palette = $state<Palette>('claude');
+  font = $state<FontPreset>('jetbrains-mono');
   systemDark = $state(false);
   resolved = $derived<ResolvedTheme>(
     this.preference === 'system' ? (this.systemDark ? 'dark' : 'light') : this.preference
@@ -35,6 +37,7 @@ class ThemeController {
 
     this.preference = readStoredPreference();
     this.palette = this.readPalette();
+    this.font = this.readFont();
     this.media = window.matchMedia(DARK_QUERY);
     this.systemDark = this.media.matches;
     this.apply();
@@ -44,9 +47,16 @@ class ThemeController {
       this.apply();
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== THEME_STORAGE_KEY && event.key !== PALETTE_STORAGE_KEY && event.key !== LEGACY_PALETTE_STORAGE_KEY && event.key !== null) return;
+      if (
+        event.key !== THEME_STORAGE_KEY &&
+        event.key !== PALETTE_STORAGE_KEY &&
+        event.key !== LEGACY_PALETTE_STORAGE_KEY &&
+        event.key !== FONT_STORAGE_KEY &&
+        event.key !== null
+      ) return;
       this.preference = readStoredPreference();
       this.palette = this.readPalette();
+      this.font = this.readFont();
       this.apply();
     };
 
@@ -60,7 +70,7 @@ class ThemeController {
     };
   }
 
-  setPreference(next: ThemePreference) {
+  setPreference(next: string) {
     this.preference = normalize(next);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, this.preference);
@@ -80,6 +90,16 @@ class ThemeController {
     this.apply();
   }
 
+  setFont(value: string) {
+    this.font = normalizeFont(value);
+    try {
+      localStorage.setItem(FONT_STORAGE_KEY, this.font);
+    } catch {
+      // Storage can be unavailable; the choice still applies for this session.
+    }
+    this.apply();
+  }
+
   private readPalette(): Palette {
     try {
       return normalizePalette(localStorage.getItem(PALETTE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_PALETTE_STORAGE_KEY));
@@ -88,11 +108,20 @@ class ThemeController {
     }
   }
 
+  private readFont(): FontPreset {
+    try {
+      return normalizeFont(localStorage.getItem(FONT_STORAGE_KEY));
+    } catch {
+      return 'jetbrains-mono';
+    }
+  }
+
   private apply() {
     if (typeof document === 'undefined') return;
     const dark = this.resolved === 'dark';
     const root = document.documentElement;
     root.dataset.palette = this.palette;
+    root.dataset.font = this.font;
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
     document

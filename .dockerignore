@@ -8,5 +8,9 @@ app/.env
 workspace/artifacts/*
 !workspace/artifacts/.gitkeep
 *.log
-# Standalone sibling service with its own Docker build context.
-voice-gateway
+# Keep the voice-gateway source in the root context (its Dockerfile needs the
+# shared contracts/), but exclude local Python artifacts.
+voice-gateway/.venv
+voice-gateway/.pytest_cache
+voice-gateway/.env
+voice-gateway/models

@@ -5,7 +5,17 @@ import { PALETTES, normalizePalette } from '../src/lib/palette.ts';
 
 describe('app color palettes', () => {
   it('accepts each palette and falls back safely for missing or unknown values', () => {
-    assert.deepEqual(PALETTES, ['catppuccin', 'claude', 'neo-brutalism', 'starry-night', 'soft-pop']);
+    assert.deepEqual(PALETTES, [
+      'bubblegum',
+      'candyland',
+      'catppuccin',
+      'claude',
+      'nature',
+      'neo-brutalism',
+      'starry-night',
+      'soft-pop',
+      'tangerine'
+    ]);
     for (const palette of PALETTES) assert.equal(normalizePalette(palette), palette);
     assert.equal(normalizePalette(null), 'claude');
     assert.equal(normalizePalette('invalid'), 'claude');

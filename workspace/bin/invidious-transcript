@@ -79,7 +79,7 @@ def vtt_to_text(vtt):
         lines.append(text)
     return "\n".join(lines) + "\n"
 
-def fetch_audio(base, vid, outdir, limit=None):
+def fetch_audio(base, vid, outdir):
     d = http_json(f"{base}/api/v1/videos/{vid}")
     aud = [f for f in d.get("adaptiveFormats", []) if str(f.get("type", "")).startswith("audio/")]
     if not aud:
@@ -92,15 +92,8 @@ def fetch_audio(base, vid, outdir, limit=None):
           f"{f.get('type')} bitrate={f.get('bitrate')} -> {dest}")
     req = urllib.request.Request(f["url"], headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as fh:
-        n = 0
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
+        while chunk := r.read(1 << 20):
             fh.write(chunk)
-            n += len(chunk)
-            if limit and n >= limit:
-                break
     print(f"wrote {dest} ({dest.stat().st_size} bytes) title={d.get('title')!r}")
     return dest
 
@@ -130,8 +123,7 @@ def openrouter_env():
     if not key:
         raise RuntimeError("OPENROUTER_API_KEY is not set in the environment "
                            "(needed for --transcribe-model / --summarize)")
-    base = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
-    return base, key
+    return "https://openrouter.ai/api/v1", key
 
 def openrouter_chat(base, key, model, content, label):
     # effort:none is essential for MiMo-V2.6-Flash: live-tested, with reasoning
@@ -165,6 +157,7 @@ def transcribe_openrouter(audio_path, model, out_txt, chunk_seconds=300, summari
     lose cross-chunk context and leave nothing auditable.)"""
     base, key = openrouter_env()
     chunks, tmp = prepare_chunks(audio_path, chunk_seconds)
+    out = Path(out_txt)
     parts = []
     try:
         for i, ch in enumerate(chunks, 1):
@@ -177,12 +170,11 @@ def transcribe_openrouter(audio_path, model, out_txt, chunk_seconds=300, summari
                            "data": base64.b64encode(ch.read_bytes()).decode(), "format": fmt}}]
             parts.append(openrouter_chat(base, key, model, content,
                 f"transcribing chunk {i}/{len(chunks)} ({ch.name}, {ch.stat().st_size} bytes)"))
+            out.write_text("\n".join(parts) + "\n", encoding="utf-8")  # incremental: a later chunk failure keeps earlier text
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     transcript = "\n".join(parts) + "\n"
-    out = Path(out_txt)
-    out.write_text(transcript, encoding="utf-8")
     print(f"wrote transcript {out} ({sum(len(p.split()) for p in parts)} words, {len(parts)} chunk(s))")
     if summarize:
         return summarize_text(transcript, model, summary_txt or (out.with_name(out.stem + ".summary.txt")))
@@ -195,34 +187,14 @@ SUMMARY_PROMPT = ("Summarise the following video transcript into key takeaways O
     "no intro, no verbatim transcript, no speculation beyond the transcript.\n\n")
 
 def summarize_text(text, model, out_txt):
-    """Summarise a COMPLETE transcript in one text-only call. Only for very
-    long transcripts (>~60k chars) fall back to map-reduce over transcript
-    TEXT sections (the full transcript file is already saved by then, and
-    MiMo's 1M-token context makes this rare); never summarise raw audio
-    chunks directly."""
+    """Summarise a COMPLETE transcript in one text-only call (shortcut: single
+    call relies on MiMo's 1M-token context, enough for ~400k chars of text;
+    upgrade to map-reduce over transcript text only if a real transcript
+    ever overflows). Never summarise raw audio chunks directly."""
     base, key = openrouter_env()
     model = model or DEFAULT_MODEL
-    if len(text) <= 60000:
-        final = openrouter_chat(base, key, model, SUMMARY_PROMPT + text,
-                                "summarising full transcript")
-    else:
-        sections, cur = [], ""
-        for line in text.splitlines():
-            if len(cur) + len(line) > 40000 and cur:
-                sections.append(cur); cur = ""
-            cur += line + "\n"
-        if cur:
-            sections.append(cur)
-        notes = []
-        for i, sec in enumerate(sections, 1):
-            notes.append(openrouter_chat(base, key, model, (
-                f"Extract key points (claims, evidence, examples, conclusions) from "
-                f"section {i} of {len(sections)} of a video transcript. Bullets only.\n\n" + sec),
-                f"summarising transcript section {i}/{len(sections)}"))
-        final = openrouter_chat(base, key, model, SUMMARY_PROMPT +
-            "(consolidate these section notes into the final takeaways; "
-            "de-duplicate and cover the whole video)\n\n" + "\n\n".join(notes),
-            "consolidating section notes into final takeaways")
+    final = openrouter_chat(base, key, model, SUMMARY_PROMPT + text,
+                            "summarising full transcript")
     out = Path(out_txt); out.write_text(final + "\n", encoding="utf-8")
     print(f"wrote summary {out} ({len(final.split())} words)")
     return out
@@ -244,7 +216,6 @@ def main():
     ap.add_argument("--list-only", action="store_true", help="only list available captions")
     ap.add_argument("--force-audio", action="store_true", help="skip captions, download audio")
     ap.add_argument("--no-audio-fallback", action="store_true")
-    ap.add_argument("--limit-audio-bytes", type=int, help="(testing) truncate audio download")
     ap.add_argument("--transcribe-model", metavar="MODEL", help="after audio fallback, transcribe it with this audio-capable OpenRouter chat model, e.g. xiaomi/mimo-v2.6-flash (needs OPENROUTER_API_KEY env)")
     ap.add_argument("--chunk-seconds", type=int, default=300, help="audio chunk length for transcription (default 300)")
     ap.add_argument("--summarize", action="store_true", help="first transcribe/summarise from the full transcript, then output only key takeaways (<id>.summary.txt), using --transcribe-model or xiaomi/mimo-v2.6-flash by default")
@@ -253,8 +224,9 @@ def main():
     vid = video_id(a.url)
     outdir = Path(a.out_dir); outdir.mkdir(parents=True, exist_ok=True)
     errors = []
+    instances = candidate_instances(a.instance)
 
-    for base in candidate_instances(a.instance):
+    for base in instances:
         try:
             clist = http_json(f"{base}/api/v1/captions/{vid}")
             captions = clist.get("captions") or []
@@ -267,7 +239,7 @@ def main():
         if a.list_only:
             return 0
         if a.force_audio:
-            dest = fetch_audio(base, vid, outdir, a.limit_audio_bytes)
+            dest = fetch_audio(base, vid, outdir)
             maybe_transcribe(dest, vid, outdir, a.transcribe_model, a.chunk_seconds, summarize=a.summarize)
             return 0
         cap = next((c for c in captions if a.label and c.get("label") == a.label), None) or pick_caption(captions, a.lang)
@@ -298,9 +270,9 @@ def main():
         return 0
 
     if not a.no_audio_fallback:  # captions unavailable everywhere -> audio file
-        for base in candidate_instances(a.instance):
+        for base in instances:
             try:
-                dest = fetch_audio(base, vid, outdir, a.limit_audio_bytes)
+                dest = fetch_audio(base, vid, outdir)
                 maybe_transcribe(dest, vid, outdir, a.transcribe_model, a.chunk_seconds, summarize=a.summarize)
                 return 0
             except Exception as e:

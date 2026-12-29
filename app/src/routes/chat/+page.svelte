@@ -2,11 +2,13 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import {
+    Archive,
     ArrowDown,
     ArrowUp,
     AudioLines,
     Bot,
     Brain,
+    BookOpen,
     Check,
     ChevronDown,
     ChevronRight,
@@ -20,11 +22,9 @@
     LogOut,
     Monitor,
     Moon,
-    PanelLeft,
-    PanelLeftClose,
-    PanelLeftOpen,
     Plus,
     RefreshCw,
+    RotateCcw,
     Settings,
     Sparkles,
     Square,
@@ -36,6 +36,7 @@
   import { Button } from '$lib/components/ui/button';
   import Dialog from '$lib/components/AppDialog.svelte';
   import * as Collapsible from '$lib/components/ui/collapsible';
+  import * as ContextMenu from '$lib/components/ui/context-menu';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as InputGroup from '$lib/components/ui/input-group';
   import * as MessageUI from '$lib/components/ui/message';
@@ -45,16 +46,28 @@
   import * as ToggleGroup from '$lib/components/ui/toggle-group';
   import ScrollArea from '$lib/components/AppScrollArea.svelte';
   import { Separator } from '$lib/components/ui/separator';
+  import * as Sidebar from '$lib/components/ui/sidebar';
   import Sheet from '$lib/components/AppSheet.svelte';
   import { cn, formatBytes, formatTime } from '$lib/utils';
   import type { Palette } from '$lib/palette';
-  import { blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
+  import { assistantMessageStats, blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
   import { splitVoiceReply } from '$lib/voice-reply';
+  import { applySkillMention, filterSkillMentions, findMention, type MentionQuery } from '$lib/skill-mention';
+  import { SLASH_COMMANDS, filterSlashCommands, findSlashQuery, parseSlashCommand, type SlashCommand } from '$lib/slash-commands';
+  import { readStoredModelSelection, storeModelSelection } from '$lib/model-selection';
   import {
     VOICE_CONTINUATION_KIND,
     voiceContinuationEntryText
   } from '$lib/voice/continuation-entry';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
+  import {
+    hiddenConversations as hiddenConversationSummaries,
+    readHiddenConversationIds,
+    storeHiddenConversationIds,
+    visibleConversations,
+    withHiddenId,
+    withoutHiddenId
+  } from '$lib/hidden-conversations';
   import type {
     ArtifactInfo,
     ContentBlock,
@@ -62,8 +75,11 @@
     ConversationView,
     EntryRecord,
     MemoryItem,
-    Message
+    Message,
+    SkillInfo
   } from '$lib/types';
+
+  const sidebar = Sidebar.useSidebar();
 
   type LiveState = {
     run?: unknown;
@@ -105,22 +121,34 @@
   let errorMessage = $state('');
   let streamError = $state('');
   let draft = $state('');
-  let mobileSidebarOpen = $state(false);
-  let sidebarCollapsed = $state(false);
   let recentChatsOpen = $state(true);
   let settingsOpen = $state(false);
+  let hiddenIds = $state<Set<number>>(new Set());
+  let hiddenConversationsOpen = $state(false);
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
+  let skillsOpen = $state(false);
+  let skills = $state<SkillInfo[]>([]);
+  let skillsLoading = $state(false);
+  let helpOpen = $state(false);
+  let modelMenuOpen = $state(false);
+  let composerInput = $state<HTMLTextAreaElement | null>(null);
+  let mention = $state<MentionQuery | null>(null);
+  let mentionIndex = $state(0);
+  let mentionDismissed = $state(false);
+  let slashIndex = $state(0);
+  let slashDismissed = $state(false);
   // Tool calls, results, and reasoning are noise for most turns: hidden by
   // default, toggleable (and persisted) from the sidebar.
   const SHOW_TOOL_DETAILS_KEY = 'agent.chat.showToolDetails';
-  const SIDEBAR_COLLAPSED_KEY = 'agent.chat.sidebarCollapsed';
   let showToolDetails = $state(false);
   let copiedKey = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let atBottom = $state(true);
   let composerBox = $state<HTMLDivElement>();
+  // Touch keyboards use Return for newlines; keep Enter-to-send for physical keyboards.
+  let coarsePointer = $state(false);
 
   function toggleToolDetails() {
     showToolDetails = !showToolDetails;
@@ -131,13 +159,36 @@
     }
   }
 
-  function toggleSidebar() {
-    sidebarCollapsed = !sidebarCollapsed;
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0');
-    } catch {
-      // Storage unavailable; choice still applies for this session.
+  function hideConversation(id: number) {
+    hiddenIds = withHiddenId(hiddenIds, id);
+    storeHiddenConversationIds(hiddenIds);
+  }
+
+  function unhideConversation(id: number) {
+    hiddenIds = withoutHiddenId(hiddenIds, id);
+    storeHiddenConversationIds(hiddenIds);
+  }
+
+  function unhideAllConversations() {
+    hiddenIds = new Set();
+    storeHiddenConversationIds(hiddenIds);
+  }
+
+  async function openHiddenConversations() {
+    sidebar.setOpenMobile(false);
+    await tick();
+    hiddenConversationsOpen = true;
+  }
+
+  // In icon-collapsed mode the settings panel can't render inline, so the
+  // Settings button first expands the sidebar, then opens the panel.
+  function toggleSettings() {
+    if (!sidebar.isMobile && sidebar.state === 'collapsed') {
+      sidebar.setOpen(true);
+      settingsOpen = true;
+      return;
     }
+    settingsOpen = !settingsOpen;
   }
 
   let eventSource: EventSource | null = null;
@@ -158,6 +209,8 @@
   let wasBusy = false;
 
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
+  const sidebarConversations = $derived(visibleConversations(conversations, hiddenIds));
+  const hiddenList = $derived(hiddenConversationSummaries(conversations, hiddenIds));
   const chosenModel = $derived(chatModels.find((model) => `${model.provider}:${model.id}` === selectedModel));
   const modelProviders = $derived(
     Array.from(new Map(chatModels.map((model) => [model.provider, model.providerName])).entries())
@@ -176,6 +229,28 @@
       : []
   );
   const visibleEntries = $derived(entries.filter((entry) => entry.kind !== 'pi.system'));
+  const mentionSuggestions = $derived(
+    mention && !mentionDismissed ? filterSkillMentions(skills, mention.query) : []
+  );
+  const mentionOpen = $derived(mention !== null && !mentionDismissed && mentionSuggestions.length > 0);
+  const activeMentionIndex = $derived(
+    mentionSuggestions.length ? Math.min(mentionIndex, mentionSuggestions.length - 1) : 0
+  );
+  const slashQuery = $derived(findSlashQuery(draft));
+  const slashSuggestions = $derived(
+    slashQuery && !slashDismissed ? filterSlashCommands(slashQuery.query) : []
+  );
+  const slashOpen = $derived(slashQuery !== null && !slashDismissed && slashSuggestions.length > 0);
+  const activeSlashIndex = $derived(
+    slashSuggestions.length ? Math.min(slashIndex, slashSuggestions.length - 1) : 0
+  );
+  const composerPopup = $derived(
+    slashOpen
+      ? { id: 'slash-command-listbox', option: `slash-command-${activeSlashIndex}` }
+      : mentionOpen
+        ? { id: 'skill-mention-listbox', option: `skill-mention-${activeMentionIndex}` }
+        : null
+  );
   const showJumpToLatest = $derived(
     !atBottom && (Boolean(liveMessage) || busy || visibleEntries.length > 0)
   );
@@ -214,20 +289,26 @@
   onMount(() => {
     try {
       showToolDetails = localStorage.getItem(SHOW_TOOL_DETAILS_KEY) === '1';
-      sidebarCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
     } catch {
       showToolDetails = false;
-      sidebarCollapsed = false;
     }
+    hiddenIds = readHiddenConversationIds();
+    const pointerQuery = window.matchMedia('(pointer: coarse)');
+    coarsePointer = pointerQuery.matches;
+    const onPointerChange = (event: MediaQueryListEvent) => {
+      coarsePointer = event.matches;
+    };
+    pointerQuery.addEventListener('change', onPointerChange);
     void bootstrap();
     return () => {
+      pointerQuery.removeEventListener('change', onPointerChange);
       closeStream();
       clearTimeout(copyTimer);
     };
   });
 
   async function bootstrap() {
-    await Promise.all([loadHealth(), loadChatModels(), refreshConversations(), refreshMemory()]);
+    await Promise.all([loadHealth(), loadChatModels(), refreshConversations(), refreshMemory(), refreshSkills()]);
     loading = false;
     if (conversations.length === 0) {
       await newConversation();
@@ -240,6 +321,8 @@
       saved = Number.NaN;
     }
     const target = conversations.find((c) => c.id === saved) ?? conversations[0];
+    // Opening a hidden chat brings it back to Recent chats.
+    if (hiddenIds.has(target.id)) unhideConversation(target.id);
     selectConversation(target.id);
   }
 
@@ -266,14 +349,29 @@
     try {
       const data = await api<{ models: ChatModel[]; defaultModel: { provider: string; modelId: string } }>('/api/chat-models');
       chatModels = data.models;
-      const initial = chatModels.find((model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId);
+      const stored = readStoredModelSelection();
+      const storedModel = stored
+        ? chatModels.find((model) => `${model.provider}:${model.id}` === stored.model)
+        : undefined;
+      const initial = storedModel ?? chatModels.find(
+        (model) => model.provider === data.defaultModel.provider && model.id === data.defaultModel.modelId
+      );
       if (initial) {
         selectedModel = `${initial.provider}:${initial.id}`;
-        thinkingLevel = initial.thinkingLevels.includes('high') ? 'high' : initial.thinkingLevels[0];
+        thinkingLevel = stored && storedModel && initial.thinkingLevels.includes(stored.thinkingLevel)
+          ? stored.thinkingLevel
+          : initial.thinkingLevels.includes('high')
+            ? 'high'
+            : initial.thinkingLevels[0];
       }
     } catch (error) {
       errorMessage = errorText(error);
     }
+  }
+
+  function persistModelSelection() {
+    if (!selectedModel || !thinkingLevel) return;
+    storeModelSelection({ model: selectedModel, thinkingLevel });
   }
 
   function changeModel(value: string) {
@@ -282,6 +380,12 @@
     if (model && !model.thinkingLevels.includes(thinkingLevel)) {
       thinkingLevel = model.thinkingLevels.includes('high') ? 'high' : model.thinkingLevels[0];
     }
+    persistModelSelection();
+  }
+
+  function changeThinkingLevel(value: string) {
+    thinkingLevel = value;
+    persistModelSelection();
   }
 
   async function refreshConversations() {
@@ -359,7 +463,7 @@
       // Storage unavailable; selection still applies for this session.
     }
     connectStream(id);
-    mobileSidebarOpen = false;
+    sidebar.setOpenMobile(false);
     void refreshMemory();
   }
 
@@ -395,6 +499,14 @@
   }
 
   async function sendMessage() {
+    const command = parseSlashCommand(draft);
+    if (command) {
+      const known = SLASH_COMMANDS.find((item) => item.name === command.name);
+      if (known) {
+        await runSlashCommand(known, command.args);
+        return;
+      }
+    }
     const content = draft.trim();
     if (!content || !selectedId || sending || busy || !chosenModel || !thinkingLevel) return;
     errorMessage = '';
@@ -411,6 +523,11 @@
         })
       });
       draft = '';
+      mention = null;
+      mentionIndex = 0;
+      mentionDismissed = false;
+      slashIndex = 0;
+      slashDismissed = false;
       atBottom = true;
       tick().then(() => {
         scrollToBottom();
@@ -424,11 +541,170 @@
     }
   }
 
-  function onComposerKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      void sendMessage();
+  function refreshMention(resetDismissed = false) {
+    const el = composerInput;
+    if (!el) {
+      mention = null;
+      return;
     }
+    if (resetDismissed) mentionDismissed = false;
+    const next = findMention(el.value, el.selectionStart ?? el.value.length);
+    if (mentionDismissed || !next) {
+      mention = null;
+      mentionIndex = 0;
+      return;
+    }
+    if (!mention || mention.start !== next.start || mention.end !== next.end || mention.query !== next.query) {
+      mentionIndex = 0;
+    }
+    mention = next;
+  }
+
+  function onComposerInput() {
+    slashDismissed = false;
+    slashIndex = 0;
+    refreshMention(true);
+  }
+
+  function onComposerKeyup(event: KeyboardEvent) {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) refreshMention();
+  }
+
+  function cycleMention(delta: number) {
+    const count = mentionSuggestions.length;
+    if (!count) return;
+    mentionIndex = (activeMentionIndex + delta + count) % count;
+  }
+
+  function cycleSlash(delta: number) {
+    const count = slashSuggestions.length;
+    if (!count) return;
+    slashIndex = (activeSlashIndex + delta + count) % count;
+  }
+
+  function completeSlashCommand(command: SlashCommand) {
+    draft = `/${command.name}`;
+    slashDismissed = true;
+    slashIndex = 0;
+    mention = null;
+    void tick().then(() => {
+      composerInput?.focus();
+      const caret = draft.length;
+      composerInput?.setSelectionRange(caret, caret);
+    });
+  }
+
+  function focusComposer() {
+    void tick().then(() => composerInput?.focus());
+  }
+
+  async function runSlashCommand(command: SlashCommand, args = '') {
+    slashDismissed = true;
+    slashIndex = 0;
+    if (args.trim()) {
+      errorMessage = `/${command.name} does not take arguments.`;
+      return;
+    }
+    draft = '';
+    mention = null;
+    mentionIndex = 0;
+    mentionDismissed = false;
+    errorMessage = '';
+    switch (command.name) {
+      case 'new':
+        await newConversation();
+        focusComposer();
+        break;
+      case 'compact':
+        await compactNow();
+        focusComposer();
+        break;
+      case 'stop':
+        if (busy) await abortRun();
+        focusComposer();
+        break;
+      case 'model':
+        if (!selectedModel) errorMessage = 'No models available.';
+        else modelMenuOpen = true;
+        break;
+      case 'help':
+        helpOpen = true;
+        break;
+    }
+  }
+
+  function selectMention(skill?: SkillInfo) {
+    const chosen = skill ?? mentionSuggestions[activeMentionIndex];
+    if (!mention || !chosen || !composerInput) return;
+    const result = applySkillMention(composerInput.value, mention, chosen.name);
+    draft = result.value;
+    mention = null;
+    mentionIndex = 0;
+    mentionDismissed = true;
+    void tick().then(() => {
+      composerInput?.focus();
+      composerInput?.setSelectionRange(result.caret, result.caret);
+    });
+  }
+
+  function onComposerKeydown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (slashOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        cycleSlash(1);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        cycleSlash(-1);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        slashDismissed = true;
+        return;
+      }
+      const command = slashSuggestions[activeSlashIndex];
+      if (command && event.key === 'Tab') {
+        event.preventDefault();
+        completeSlashCommand(command);
+        return;
+      }
+      if (command && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        void runSlashCommand(command);
+        return;
+      }
+    }
+    if (mentionOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        cycleMention(1);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        cycleMention(-1);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        mention = null;
+        mentionDismissed = true;
+        return;
+      }
+      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey)) {
+        event.preventDefault();
+        selectMention();
+        return;
+      }
+    }
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    // Touch devices: Return always inserts a newline; Ctrl/Cmd+Enter still sends.
+    if (coarsePointer && !event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    void sendMessage();
   }
 
   async function abortRun() {
@@ -464,17 +740,36 @@
   }
 
   async function openArtifacts() {
-    mobileSidebarOpen = false;
+    sidebar.setOpenMobile(false);
     await tick();
     artifactsOpen = true;
     void refreshArtifacts();
   }
 
   async function openMemory() {
-    mobileSidebarOpen = false;
+    sidebar.setOpenMobile(false);
     await tick();
     void refreshMemory();
     memoryOpen = true;
+  }
+
+  async function refreshSkills() {
+    skillsLoading = true;
+    try {
+      const data = await api<{ skills: SkillInfo[] }>('/api/skills');
+      skills = data.skills;
+    } catch (error) {
+      errorMessage = errorText(error);
+    } finally {
+      skillsLoading = false;
+    }
+  }
+
+  async function openSkills() {
+    sidebar.setOpenMobile(false);
+    await tick();
+    void refreshSkills();
+    skillsOpen = true;
   }
 
   function artifactUrl(path: string, inline = false): string {
@@ -492,6 +787,11 @@
 
   function useSuggestion(text: string) {
     draft = text;
+    mention = null;
+    mentionIndex = 0;
+    mentionDismissed = false;
+    slashIndex = 0;
+    slashDismissed = false;
     composerBox?.querySelector('textarea')?.focus();
   }
 
@@ -566,65 +866,120 @@
 
 {#snippet conversationList()}
   <div class="px-2 pb-2">
-    {#if conversations.length === 0}
-      <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
+    {#if sidebarConversations.length === 0}
+      <p class="px-2 py-6 text-center text-xs text-muted-foreground">
+        {conversations.length === 0 ? 'No conversations yet.' : 'All conversations are hidden.'}
+      </p>
     {/if}
     <div class="flex flex-col gap-0.5">
-      {#each conversations as conversation (conversation.id)}
-        <div
-          class={cn(
-            'group relative flex items-center rounded-lg transition-colors hover:bg-accent',
-            conversation.id === selectedId && 'bg-accent'
-          )}
-        >
-          <button
-            type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm"
-            onclick={() => selectConversation(conversation.id)}
-            title={formatTime(conversation.updatedAt) || undefined}
+      {#each sidebarConversations as conversation (conversation.id)}
+        <ContextMenu.Root>
+          <ContextMenu.Trigger
+            class={cn(
+              'group relative flex items-center rounded-lg transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              conversation.id === selectedId && 'bg-accent'
+            )}
           >
-            {#if conversation.parentId}
-              <GitFork class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Forked conversation" />
-            {/if}
-            <span class="truncate">{conversation.title === 'New conversation' ? 'Untitled chat' : conversation.title}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left text-sm"
+              onclick={() => selectConversation(conversation.id)}
+              title={formatTime(conversation.updatedAt) || undefined}
+            >
+              {#if conversation.parentId}
+                <GitFork class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Forked conversation" />
+              {/if}
+              <span class="truncate">{conversation.title === 'New conversation' ? 'Untitled chat' : conversation.title}</span>
+            </button>
+            <button
+              type="button"
+              class="mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+              onclick={() => hideConversation(conversation.id)}
+              aria-label={`Hide ${conversation.title} from recent chats`}
+              title="Hide from recent chats"
+            >
+              <EyeOff class="h-4 w-4" />
+            </button>
+          </ContextMenu.Trigger>
+          <ContextMenu.Content>
+            <ContextMenu.Item onclick={() => hideConversation(conversation.id)}>
+              <EyeOff class="h-4 w-4" /> Hide from recent chats
+            </ContextMenu.Item>
+          </ContextMenu.Content>
+        </ContextMenu.Root>
       {/each}
     </div>
   </div>
 {/snippet}
 
 {#snippet sidebarContent()}
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="scroll-thin min-h-0 flex-1 overflow-y-auto py-2">
-      <div class="flex flex-col gap-0.5 px-2">
-        <Button variant="ghost" class="w-full justify-start" onclick={() => void newConversation()}>
-          <Plus class="h-4 w-4" /> New conversation
-        </Button>
-        <Button variant="ghost" class="w-full justify-start" onclick={() => void goto('/voice')}>
-          <AudioLines class="h-4 w-4" /> Voice
-        </Button>
-        <Button variant="ghost" class="w-full justify-start" onclick={() => void openArtifacts()}>
-          <FileText class="h-4 w-4" /> Artifacts
-        </Button>
-        <Button variant="ghost" class="w-full justify-start" onclick={() => void openMemory()}>
-          <Brain class="h-4 w-4" /> <span class="flex-1 text-left">Memory</span><Badge variant="secondary">{memory.length}</Badge>
-        </Button>
-      </div>
+  <Sidebar.Header>
+    <Sidebar.Menu>
+      <Sidebar.MenuItem>
+        <Sidebar.MenuButton
+          size="lg"
+          tooltipContent={health?.agent ?? 'Assistant'}
+          onclick={() => {
+            if (!sidebar.isMobile && sidebar.state === 'collapsed') sidebar.setOpen(true);
+          }}
+        >
+          <Bot class="text-primary" aria-hidden="true" />
+          <span class="truncate font-semibold tracking-tight">{health?.agent ?? 'Assistant'}</span>
+        </Sidebar.MenuButton>
+      </Sidebar.MenuItem>
+    </Sidebar.Menu>
+  </Sidebar.Header>
 
-      <Collapsible.Root bind:open={recentChatsOpen} class="mt-4">
-        <Collapsible.Trigger class="flex w-full items-center gap-2 px-4 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground">
-          <ChevronRight class={cn('h-3.5 w-3.5 transition-transform', recentChatsOpen && 'rotate-90')} />
-          Recent chats
-        </Collapsible.Trigger>
-        <Collapsible.Content>
-          {@render conversationList()}
-        </Collapsible.Content>
-      </Collapsible.Root>
+  <Sidebar.Content>
+    <Sidebar.Group>
+      <Sidebar.GroupContent>
+        <Sidebar.Menu>
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton tooltipContent="New conversation" onclick={() => void newConversation()}>
+              <Plus /> New conversation
+            </Sidebar.MenuButton>
+          </Sidebar.MenuItem>
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton tooltipContent="Voice" onclick={() => void goto('/voice')}>
+              <AudioLines /> Voice
+            </Sidebar.MenuButton>
+          </Sidebar.MenuItem>
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton tooltipContent="Artifacts" onclick={() => void openArtifacts()}>
+              <FileText /> Artifacts
+            </Sidebar.MenuButton>
+          </Sidebar.MenuItem>
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton tooltipContent="Memory" onclick={() => void openMemory()}>
+              <Brain /> Memory
+            </Sidebar.MenuButton>
+            <Sidebar.MenuBadge>{memory.length}</Sidebar.MenuBadge>
+          </Sidebar.MenuItem>
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton tooltipContent="Skills" onclick={() => void openSkills()}>
+              <BookOpen /> Skills
+            </Sidebar.MenuButton>
+            <Sidebar.MenuBadge>{skills.length}</Sidebar.MenuBadge>
+          </Sidebar.MenuItem>
+        </Sidebar.Menu>
+      </Sidebar.GroupContent>
+    </Sidebar.Group>
 
-    </div>
-    <Collapsible.Root bind:open={settingsOpen} class="shrink-0 border-t border-border/70">
-      <Collapsible.Content class="scroll-thin max-h-[50dvh] overflow-y-auto">
+    <!-- Chat titles have no icons, so the list hides in icon-collapsed mode. -->
+    <Collapsible.Root bind:open={recentChatsOpen} class="group-data-[collapsible=icon]:hidden">
+      <Collapsible.Trigger class="flex w-full items-center gap-2 px-4 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground">
+        <ChevronRight class={cn('h-3.5 w-3.5 transition-transform', recentChatsOpen && 'rotate-90')} />
+        Recent chats
+      </Collapsible.Trigger>
+      <Collapsible.Content>
+        {@render conversationList()}
+      </Collapsible.Content>
+    </Collapsible.Root>
+  </Sidebar.Content>
+
+  <Sidebar.Footer>
+    <Collapsible.Root bind:open={settingsOpen} class="border-t border-sidebar-border">
+      <Collapsible.Content class="scroll-thin max-h-[50dvh] overflow-y-auto group-data-[collapsible=icon]:hidden">
         <div class="flex flex-col gap-4 px-4 pb-3 pt-4">
           <div class="flex flex-col gap-1.5">
             <span class="text-xs font-medium text-muted-foreground">Color theme</span>
@@ -663,19 +1018,28 @@
               {#if showToolDetails}<EyeOff class="h-4 w-4" />{:else}<Eye class="h-4 w-4" />{/if}
               {showToolDetails ? 'Hide tool details' : 'Show tool details'}
             </Button>
+            <Button variant="ghost" class="w-full justify-start" onclick={() => void openHiddenConversations()}>
+              <Archive class="h-4 w-4" />
+              <span class="flex-1 text-left">Hidden conversations</span>
+              {#if hiddenList.length > 0}<Badge variant="secondary">{hiddenList.length}</Badge>{/if}
+            </Button>
             <Button variant="ghost" class="w-full justify-start" onclick={() => void logout()}>
               <LogOut class="h-4 w-4" /> Sign out
             </Button>
           </div>
         </div>
       </Collapsible.Content>
-      <Collapsible.Trigger class="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium hover:bg-accent">
-        <Settings class="h-4 w-4" />
-        <span class="flex-1">Settings</span>
-        <ChevronRight class={cn('h-4 w-4 transition-transform', settingsOpen && '-rotate-90')} />
-      </Collapsible.Trigger>
+      <Sidebar.Menu class="px-2 py-2">
+        <Sidebar.MenuItem>
+          <Sidebar.MenuButton tooltipContent="Settings" isActive={settingsOpen} onclick={toggleSettings}>
+            <Settings />
+            <span class="flex-1">Settings</span>
+            <ChevronRight class={cn('h-4 w-4 transition-transform group-data-[collapsible=icon]:hidden', settingsOpen && '-rotate-90')} />
+          </Sidebar.MenuButton>
+        </Sidebar.MenuItem>
+      </Sidebar.Menu>
     </Collapsible.Root>
-  </div>
+  </Sidebar.Footer>
 {/snippet}
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
@@ -683,6 +1047,7 @@
   {@const reply = splitVoiceReply(text)}
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
+  {@const stats = assistantMessageStats(message, chatModels)}
   <div class="min-w-0 space-y-3">
     {#if showToolDetails && thinking}
       <Trace.Root>
@@ -744,6 +1109,12 @@
 
     {#if !text && !thinking && calls.length === 0 && !streaming && !message.errorMessage}
       <p class="text-xs italic text-muted-foreground">(empty response)</p>
+    {/if}
+
+    {#if stats}
+      <div class="text-[11px] tracking-wide text-muted-foreground/80" aria-label="Response details">
+        {stats}
+      </div>
     {/if}
   </div>
 {/snippet}
@@ -860,19 +1231,6 @@
   {/if}
 {/snippet}
 
-<!-- Mobile conversations sheet -->
-<Sheet
-  bind:open={mobileSidebarOpen}
-  side="left"
-  title={health?.agent ?? 'Assistant'}
-  class="claude-theme max-w-[18rem]"
->
-  {#snippet titleIcon()}
-    <Bot class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-  {/snippet}
-  {@render sidebarContent()}
-</Sheet>
-
 <!-- Artifacts drawer -->
 <Sheet bind:open={artifactsOpen} side="right" title="Artifacts" class="claude-theme max-w-lg">
   <div class="flex h-full min-h-0 flex-col">
@@ -926,6 +1284,62 @@
               >
                 <Download class="h-4 w-4" />
               </a>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </ScrollArea>
+  </div>
+</Sheet>
+
+<!-- Hidden conversations drawer -->
+<Sheet bind:open={hiddenConversationsOpen} side="right" title="Hidden conversations" class="claude-theme max-w-md">
+  {#snippet titleIcon()}
+    <Archive class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+  {/snippet}
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="flex items-center justify-between border-b px-4 py-2">
+      <p class="text-xs text-muted-foreground">Hidden from Recent chats in the sidebar.</p>
+      {#if hiddenList.length > 0}
+        <Button variant="ghost" size="sm" onclick={unhideAllConversations}>
+          <RotateCcw class="h-3.5 w-3.5" /> Show all
+        </Button>
+      {/if}
+    </div>
+    <ScrollArea class="min-h-0 flex-1 p-3">
+      {#if hiddenList.length === 0}
+        <div class="py-10 text-center text-sm text-muted-foreground">
+          <Archive class="mx-auto mb-2 h-7 w-7 opacity-50" />
+          No hidden conversations. Use the eye-off button on a chat in Recent chats to hide it.
+        </div>
+      {:else}
+        <ul class="space-y-2">
+          {#each hiddenList as conversation (conversation.id)}
+            <li class="flex items-center gap-2 rounded-xl border bg-card p-2.5">
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-2 text-left text-sm hover:underline"
+                onclick={() => {
+                  unhideConversation(conversation.id);
+                  selectConversation(conversation.id);
+                  hiddenConversationsOpen = false;
+                }}
+                title={formatTime(conversation.updatedAt) || undefined}
+              >
+                {#if conversation.parentId}
+                  <GitFork class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Forked conversation" />
+                {/if}
+                <span class="truncate">{conversation.title === 'New conversation' ? 'Untitled chat' : conversation.title}</span>
+              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Show ${conversation.title}`}
+                title="Show in Recent chats"
+                onclick={() => unhideConversation(conversation.id)}
+              >
+                <Eye class="h-3.5 w-3.5" /> Show
+              </Button>
             </li>
           {/each}
         </ul>
@@ -992,62 +1406,81 @@
   </div>
 </Dialog>
 
-<div class="claude-theme flex h-dvh overflow-hidden bg-background text-foreground">
-  <!-- Desktop collapsible sidebar -->
-  <aside
-    class={cn(
-      'hidden shrink-0 flex-col border-r border-border/70 bg-sidebar transition-[width] duration-200 md:flex',
-      sidebarCollapsed ? 'w-14' : 'w-64'
-    )}
-  >
-    {#if sidebarCollapsed}
-      <div class="flex flex-col items-center gap-1 p-2">
-        <Button
-          variant="ghost"
-          size="icon"
-          onclick={() => void newConversation()}
-          aria-label="New conversation"
-          title="New conversation"
-        >
-          <Plus class="h-4 w-4" />
-        </Button>
-      </div>
-    {:else}
-      <div class="flex h-12 items-center gap-2 px-4">
-        <Bot class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-        <span class="truncate text-sm font-semibold tracking-tight">{health?.agent ?? 'Assistant'}</span>
-      </div>
-      <div class="min-h-0 flex-1">
-        {@render sidebarContent()}
-      </div>
-    {/if}
-  </aside>
+<!-- Commands dialog -->
+<Dialog
+  bind:open={helpOpen}
+  title="Chat commands"
+  description="Type / in the composer for actions, or @ to complete a skill name."
+  class="claude-theme"
+>
+  <div class="space-y-3">
+    <ul class="space-y-2">
+      {#each SLASH_COMMANDS as command (command.name)}
+        <li class="flex items-start gap-3 rounded-lg border bg-card px-3 py-2">
+          <code class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs">/{command.name}</code>
+          <span class="min-w-0 flex-1 text-sm text-muted-foreground">{command.description}</span>
+        </li>
+      {/each}
+    </ul>
+    <p class="text-xs text-muted-foreground">
+      Start the message with a space before <code class="rounded bg-muted px-1">/</code> to send a literal slash command.
+    </p>
+  </div>
+</Dialog>
 
-  <div class="flex min-w-0 flex-1 flex-col">
-    <header class="flex h-12 shrink-0 items-center gap-1 px-2 sm:px-3">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="md:hidden"
-        onclick={() => (mobileSidebarOpen = true)}
-        aria-label="Open sidebar"
-      >
-        <PanelLeft class="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="hidden md:inline-flex"
-        onclick={toggleSidebar}
-        aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-      >
-        {#if sidebarCollapsed}
-          <PanelLeftOpen class="h-4 w-4" />
-        {:else}
-          <PanelLeftClose class="h-4 w-4" />
-        {/if}
-      </Button>
+<!-- Skills dialog -->
+<Dialog
+  bind:open={skillsOpen}
+  title="Skills"
+  description="SKILL.md files discovered under /workspace/skills before every model turn. Bodies are read on demand."
+  class="claude-theme"
+>
+  <div class="space-y-3">
+    {#if skillsLoading && skills.length === 0}
+      <div class="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+        <LoaderCircle class="h-4 w-4 animate-spin" /> Loading skills…
+      </div>
+    {:else if skills.length === 0}
+      <p class="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+        No skills yet. The agent documents reusable scripts under
+        <code class="rounded bg-muted px-1">/workspace/skills/&lt;name&gt;/SKILL.md</code>.
+      </p>
+    {:else}
+      <ScrollArea class="max-h-[60dvh] pr-2">
+        <ul class="space-y-2">
+          {#each skills as skill (skill.path)}
+            <li class="rounded-lg border bg-card">
+              <details class="group">
+                <summary class="flex cursor-pointer list-none items-start gap-2 px-3 py-2.5 text-sm marker:hidden">
+                  <ChevronRight class="chat-chev mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform" />
+                  <div class="min-w-0 flex-1">
+                    <div class="font-medium">{skill.name}</div>
+                    {#if skill.description}
+                      <div class="mt-0.5 text-xs text-muted-foreground">{skill.description}</div>
+                    {/if}
+                    <div class="mt-1 truncate font-mono text-[10px] text-muted-foreground/80">{skill.path}</div>
+                  </div>
+                </summary>
+                <pre class="scroll-thin max-h-72 overflow-auto whitespace-pre-wrap break-words border-t bg-muted/20 px-3 py-2.5 font-mono text-xs">{skill.body}</pre>
+              </details>
+            </li>
+          {/each}
+        </ul>
+      </ScrollArea>
+    {/if}
+  </div>
+</Dialog>
+
+<!-- Sidebar.Provider is in +layout.svelte; Root collapses to icons on
+     desktop and renders as an off-canvas Sheet on mobile. -->
+<Sidebar.Root collapsible="icon" class="claude-theme">
+  {@render sidebarContent()}
+  <Sidebar.Rail />
+</Sidebar.Root>
+
+<Sidebar.Inset class="claude-theme h-dvh overflow-hidden">
+  <header class="flex h-12 shrink-0 items-center gap-1 px-2 sm:px-3">
+    <Sidebar.Trigger class="-ms-1" />
 
       <div class="flex min-w-0 flex-1 items-center gap-2 pl-1">
         <h1 class="truncate text-sm font-medium">
@@ -1099,7 +1532,7 @@
         onscroll={handleTranscriptScroll}
         class="scroll-thin h-full overflow-y-auto"
       >
-        <div class="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
+        <div class="mx-auto w-full max-w-3xl space-y-3 px-4 py-6 sm:px-6">
           {#if loading}
             <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
               <LoaderCircle class="h-4 w-4 animate-spin" /> Loading workspace…
@@ -1264,12 +1697,83 @@
           </div>
         {/if}
 
-        <div bind:this={composerBox}>
+        <div bind:this={composerBox} class="relative">
+          {#if slashOpen}
+            <div
+              id="slash-command-listbox"
+              role="listbox"
+              aria-label="Commands"
+              class="scroll-thin absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+            >
+              {#each slashSuggestions as command, index (command.name)}
+                <button
+                  type="button"
+                  id={`slash-command-${index}`}
+                  role="option"
+                  aria-selected={index === activeSlashIndex}
+                  class={cn(
+                    'flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
+                    index === activeSlashIndex && 'bg-accent text-accent-foreground'
+                  )}
+                  onmousedown={(event) => event.preventDefault()}
+                  onmouseenter={() => (slashIndex = index)}
+                  onclick={() => void runSlashCommand(command)}
+                >
+                  <span class="shrink-0 font-mono text-sm">/{command.name}</span>
+                  <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{command.description}</span>
+                </button>
+              {/each}
+            </div>
+          {:else if mentionOpen}
+            <div
+              id="skill-mention-listbox"
+              role="listbox"
+              aria-label="Skills"
+              class="scroll-thin absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+            >
+              {#each mentionSuggestions as skill, index (skill.path)}
+                <button
+                  type="button"
+                  id={`skill-mention-${index}`}
+                  role="option"
+                  aria-selected={index === activeMentionIndex}
+                  class={cn(
+                    'flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
+                    index === activeMentionIndex && 'bg-accent text-accent-foreground'
+                  )}
+                  onmousedown={(event) => event.preventDefault()}
+                  onmouseenter={() => (mentionIndex = index)}
+                  onclick={() => selectMention(skill)}
+                >
+                  <span class="shrink-0 font-mono text-sm">@{skill.name}</span>
+                  {#if skill.description}
+                    <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{skill.description}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
           <form onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
             <InputGroup.Root class="rounded-[1.5rem] border-border/80 bg-popover shadow-sm">
               <InputGroup.Textarea
+                bind:ref={composerInput}
                 bind:value={draft}
+                oninput={onComposerInput}
                 onkeydown={onComposerKeydown}
+                onkeyup={onComposerKeyup}
+                onclick={() => {
+                  slashDismissed = false;
+                  slashIndex = 0;
+                  refreshMention(true);
+                }}
+                onblur={() => {
+                  mention = null;
+                  slashDismissed = true;
+                }}
+                aria-expanded={composerPopup !== null}
+                aria-controls={composerPopup?.id}
+                aria-activedescendant={composerPopup?.option}
+                enterkeyhint={coarsePointer ? 'enter' : 'send'}
                 placeholder={selectedId ? 'Message your agent…' : 'Select a conversation…'}
                 aria-label="Message your agent"
                 rows={1}
@@ -1278,7 +1782,7 @@
               />
               <InputGroup.Addon align="block-end" class="flex-wrap justify-between gap-2">
                 <div class="flex min-w-0 flex-wrap items-center gap-1">
-                  <DropdownMenu.Root>
+                  <DropdownMenu.Root bind:open={modelMenuOpen}>
                     <DropdownMenu.Trigger>
                       {#snippet child({ props })}
                         <InputGroup.Button {...props} variant="outline" size="sm" class="rounded-full" aria-label="Model" disabled={chatModels.length === 0}>
@@ -1311,7 +1815,7 @@
                     <DropdownMenu.Content align="start">
                       <DropdownMenu.Group>
                         <DropdownMenu.Label>Thinking level</DropdownMenu.Label>
-                        <DropdownMenu.RadioGroup bind:value={thinkingLevel}>
+                        <DropdownMenu.RadioGroup bind:value={() => thinkingLevel, (value) => changeThinkingLevel(value)}>
                           {#each chosenModel?.thinkingLevels ?? [] as level (level)}
                             <DropdownMenu.RadioItem value={level} closeOnSelect><span class="capitalize">{level}</span></DropdownMenu.RadioItem>
                           {/each}
@@ -1336,8 +1840,7 @@
         </div>
       </div>
     </div>
-  </div>
-</div>
+</Sidebar.Inset>
 
 <style>
   :global(.claude-theme details[open] > summary .chat-chev) {

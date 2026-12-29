@@ -242,8 +242,8 @@ if [ ! -f .env ]; then
     case "${choice:-3}" in
       1) PROVIDER=openai;       DEFAULT_MODEL=gpt-4o-mini;                  KEY_VAR=OPENAI_API_KEY ;;
       2) PROVIDER=anthropic;    DEFAULT_MODEL=claude-sonnet-4-5;            KEY_VAR=ANTHROPIC_API_KEY ;;
-      4) PROVIDER=openrouter;   DEFAULT_MODEL=anthropic/claude-sonnet-4.5;  KEY_VAR=OPENROUTER_API_KEY ;;
-      5) PROVIDER=deepseek;     DEFAULT_MODEL=deepseek-chat;                KEY_VAR=DEEPSEEK_API_KEY ;;
+      4) PROVIDER=openrouter;   DEFAULT_MODEL=openrouter/free;             KEY_VAR=OPENROUTER_API_KEY ;;
+      5) PROVIDER=deepseek;     DEFAULT_MODEL=deepseek-flash;               KEY_VAR=DEEPSEEK_API_KEY ;;
       *) PROVIDER=opencode-go;  DEFAULT_MODEL=deepseek-v4.1-flash;          KEY_VAR=OPENCODE_API_KEY ;;
     esac
     set_env MODEL_PROVIDER "$PROVIDER"

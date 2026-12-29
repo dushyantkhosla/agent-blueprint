@@ -21,7 +21,7 @@ describe('chat model selection', () => {
     const authenticated = Object.create(models);
     authenticated.checkAuth = async (provider: string) => provider === 'openrouter' ? {} : undefined;
     const choices = await listChatModels(authenticated);
-    assert.equal(choices.length, 4);
+    assert.equal(choices.length, CHAT_MODELS.openrouter.length);
     assert.ok(choices.every((model) => model.provider === 'openrouter'));
   });
 
@@ -35,8 +35,8 @@ describe('chat model selection', () => {
       ['openai', 'gpt-5'],
       ['anthropic', 'claude-sonnet-4-5'],
       ['anthropic', 'claude-sonnet-4-6'],
-      ['deepseek', 'deepseek-chat'],
       ['deepseek', 'deepseek-flash'],
+      ['openrouter', 'openrouter/free'],
       ['opencode-go', 'deepseek-v4.1-flash'],
       ['openrouter', 'tencent/hy4.1-flash']
     ]) {
@@ -44,6 +44,8 @@ describe('chat model selection', () => {
     }
     assert.ok(choices.some((model) => model.provider === 'opencode-go' && model.providerName === 'OpenCode Go'));
     assert.ok(choices.some((model) => model.provider === 'openai' && model.providerName === 'OpenAI'));
+    assert.equal(choices.find((model) => model.provider === 'opencode-go' && model.id === 'hy4-flash')?.name, 'Hy4.1 Flash');
+    assert.ok(!choices.some((model) => model.id === 'anthropic/claude-sonnet-4.5' || model.id === 'deepseek-chat' || model.id === 'deepseek-v4-pro'));
   });
 
   it('preserves the configured current model even when it is outside the curated catalog', async () => {

@@ -53,8 +53,8 @@ describe('UI provider catalog', () => {
     openai: 'gpt-4o-mini',
     anthropic: 'claude-sonnet-4-5',
     'opencode-go': 'deepseek-v4.1-flash',
-    openrouter: 'anthropic/claude-sonnet-4.5',
-    deepseek: 'deepseek-chat'
+    openrouter: 'openrouter/free',
+    deepseek: 'deepseek-flash'
   };
 
   function fakeModels(authProviders: string[], extraModels: Record<string, string[]> = {}) {

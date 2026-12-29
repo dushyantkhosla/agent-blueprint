@@ -33,8 +33,8 @@ export const AGENT_PROVIDERS: readonly AgentProviderDefinition[] = [
       { provider: 'opencode', modelId: 'muse-ember-1.1-free' }
     ]
   },
-  { id: 'openrouter', name: 'OpenRouter', modelId: 'anthropic/claude-sonnet-4.5' },
-  { id: 'deepseek', name: 'DeepSeek', modelId: 'deepseek-chat' }
+  { id: 'openrouter', name: 'OpenRouter', modelId: 'openrouter/free' },
+  { id: 'deepseek', name: 'DeepSeek', modelId: 'deepseek-flash' }
 ];
 
 /** Parse comma-separated `provider/model` fallback targets from configuration. */

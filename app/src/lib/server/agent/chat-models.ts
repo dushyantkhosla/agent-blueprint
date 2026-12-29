@@ -26,11 +26,16 @@ export const CHAT_MODELS: Readonly<Record<string, readonly string[]>> = {
   openai: ['gpt-4o-mini'],
   anthropic: ['claude-sonnet-4-5'],
   'opencode-go': ['beam-contributor', 'deepseek-v4.1-flash', 'hy4-flash', 'iceman-contributor-free', 'muse-ember-1.1'],
-  openrouter: ['tencent/hy4.1-flash', 'deepseek/deepseek-v4.1-flash-1214', 'meta/muse-ember-1.1', 'mistralai/mistral-5-nano'],
-  deepseek: ['deepseek-chat']
+  openrouter: ['openrouter/free', 'tencent/hy4.1-flash', 'deepseek/deepseek-v4.1-flash-1214', 'meta/muse-ember-1.1', 'mistralai/mistral-5-nano'],
+  deepseek: ['deepseek-flash']
 };
 
-const CATALOG_CURATED_PROVIDERS = new Set(['opencode-go', 'openrouter']);
+// Catalog display names can lag behind provider renames; override them here.
+const MODEL_NAME_OVERRIDES: Readonly<Record<string, string>> = {
+  'opencode-go:hy4-flash': 'Hy4.1 Flash'
+};
+
+const CATALOG_CURATED_PROVIDERS = new Set(['opencode-go', 'openrouter', 'deepseek']);
 
 const levels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -134,7 +139,7 @@ export async function listChatModels(
         provider: providerId,
         providerName: name,
         id,
-        name: model?.name ?? id,
+        name: MODEL_NAME_OVERRIDES[key] ?? model?.name ?? id,
         thinkingLevels: model ? getSupportedThinkingLevels(model) : ['off']
       });
     }

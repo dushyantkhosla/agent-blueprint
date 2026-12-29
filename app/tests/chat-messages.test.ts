@@ -4,7 +4,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { messageText, runFailureUserMessage, userMessageText } from '../src/lib/chat-messages.ts';
+import {
+  assistantMessageStats,
+  messageText,
+  runFailureUserMessage,
+  userMessageText
+} from '../src/lib/chat-messages.ts';
 
 describe('chat message text', () => {
   it('reads string content and joins text blocks', () => {
@@ -44,15 +49,67 @@ describe('chat message text', () => {
 });
 
 describe('Chat assistant reply rendering', () => {
+  const source = readFileSync(
+    new URL('../src/routes/chat/+page.svelte', import.meta.url),
+    'utf8'
+  );
+
   it('renders assistant text through the voice reply splitter', () => {
-    const source = readFileSync(
-      new URL('../src/routes/chat/+page.svelte', import.meta.url),
-      'utf8'
-    );
     assert.match(source, /splitVoiceReply\(text\)/);
     assert.match(source, /reply\.gist/);
     assert.match(source, /reply\.detail/);
     assert.ok(!source.includes('<Markdown content={text} />'));
+  });
+
+  it('shows response stats unconditionally below every assistant message', () => {
+    assert.match(source, /\{@const stats = assistantMessageStats\(message, chatModels\)\}/);
+    assert.match(source, /\{#if stats\}\s*<div[^>]*>\s*\{stats\}\s*<\/div>/);
+    const statsSnippet = source.split('{#snippet assistantMessage(')[1]?.split('{/snippet}')[0] ?? '';
+    assert.doesNotMatch(statsSnippet, /showToolDetails.*stats|stats.*showToolDetails/);
+  });
+});
+
+describe('assistantMessageStats', () => {
+  const models = [
+    { provider: 'opencode-go', id: 'muse-ember-1.1', name: 'Muse Ember 1.1' }
+  ];
+  const earlier = new Date(2026, 11, 28, 11, 56).getTime();
+  const today = new Date(2026, 11, 29, 13, 49).getTime();
+
+  it('formats model, duration, output throughput, and timestamp with date', () => {
+    const stats = assistantMessageStats(
+      {
+        role: 'assistant',
+        content: 'hello',
+        provider: 'opencode-go',
+        model: 'muse-ember-1.1',
+        durationMs: 25800,
+        usage: { output: 4225 },
+        timestamp: earlier
+      },
+      models
+    );
+    assert.match(stats, /^Muse Ember 1\.1 · 25\.8s · 163\.8 tok\/s · 11:56 on 28 Dec$/);
+  });
+
+  it('always includes the date and skips missing duration/usage', () => {
+    const stats = assistantMessageStats(
+      { role: 'assistant', content: 'hello', model: 'muse-ember-1.1', timestamp: today },
+      models
+    );
+    assert.match(stats, /^Muse Ember 1\.1 · 13:49 on 29 Dec$/);
+  });
+
+  it('falls back to responseModel or raw model id for unknown models', () => {
+    assert.equal(
+      assistantMessageStats({ role: 'assistant', model: 'custom-id', responseModel: 'concrete-model' }, models),
+      'concrete-model'
+    );
+    assert.equal(
+      assistantMessageStats({ role: 'assistant', model: 'custom-id' }, models),
+      'custom-id'
+    );
+    assert.equal(assistantMessageStats({ role: 'user', content: 'hi' }, models), '');
   });
 });
 
@@ -84,6 +141,48 @@ describe('chat sidebar', () => {
   it('distinguishes an untitled saved chat from the new-conversation action', () => {
     const source = readFileSync(new URL('../src/routes/chat/+page.svelte', import.meta.url), 'utf8');
     assert.match(source, /conversation\.title === 'New conversation' \? 'Untitled chat' : conversation\.title/);
+  });
+});
+
+describe('sidebar Skills entry', () => {
+  const source = readFileSync(
+    new URL('../src/routes/chat/+page.svelte', import.meta.url),
+    'utf8'
+  );
+
+  it('lists discovered skills in a dialog with their full body', () => {
+    assert.match(source, /<BookOpen \/> Skills[\s\S]*?<Sidebar\.MenuBadge>\{skills\.length\}<\/Sidebar\.MenuBadge>/);
+    assert.match(source, /api<\{ skills: SkillInfo\[\] \}>\('\/api\/skills'\)/);
+    assert.match(source, /bind:open=\{skillsOpen\}/);
+    assert.match(source, /\{skill\.name\}/);
+    assert.match(source, /\{skill\.description\}/);
+    assert.match(source, /\{skill\.body\}/);
+  });
+});
+
+describe('transcript spacing', () => {
+  const source = readFileSync(
+    new URL('../src/routes/chat/+page.svelte', import.meta.url),
+    'utf8'
+  );
+
+  it('halves the vertical gap between messages', () => {
+    assert.match(source, /max-w-3xl space-y-3 px-4 py-6/);
+  });
+});
+
+describe('composer Enter behavior', () => {
+  const source = readFileSync(
+    new URL('../src/routes/chat/+page.svelte', import.meta.url),
+    'utf8'
+  );
+
+  it('does not send on Enter for touch keyboards and hints a newline key', () => {
+    assert.match(source, /matchMedia\('\(pointer: coarse\)'\)/);
+    assert.match(source, /if \(coarsePointer && !event\.ctrlKey && !event\.metaKey\) return;/);
+    assert.match(source, /enterkeyhint=\{coarsePointer \? 'enter' : 'send'\}/);
+    // The always-visible submit button remains the touch send action.
+    assert.match(source, /<InputGroup\.Button type="submit"[^>]*aria-label="Send message"/);
   });
 });
 

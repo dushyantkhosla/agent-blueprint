@@ -15,6 +15,9 @@ export type Message = {
   errorMessage?: string;
   model?: string;
   provider?: string;
+  responseModel?: string;
+  durationMs?: number;
+  usage?: { output?: number; totalTokens?: number };
   stopReason?: string;
 };
 
@@ -53,4 +56,11 @@ export type ArtifactInfo = {
   name: string;
   size: number;
   modifiedAt: number;
+};
+
+export type SkillInfo = {
+  name: string;
+  description: string;
+  path: string;
+  body: string;
 };

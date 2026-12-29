@@ -21,7 +21,7 @@ export async function discoverWorkspace(workspaceDir: string): Promise<Workspace
   return { soul, skills, scripts };
 }
 
-async function discoverSkills(skillsDir: string): Promise<DiscoveredSkill[]> {
+export async function discoverSkills(skillsDir: string): Promise<DiscoveredSkill[]> {
   const entries = await readdir(skillsDir, { withFileTypes: true }).catch(() => []);
   const skills: DiscoveredSkill[] = [];
   for (const entry of entries) {

@@ -21,6 +21,7 @@ import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { loadWorkspaceExtensions } from './loader';
 import { memoizeRetryable } from './memoize';
 import { closeHistoryDb, createMemoryTools, MemoryDoc } from './memory';
+import { harnessStatus } from './harness-status';
 import { createAgentModels } from './models';
 import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
@@ -111,7 +112,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   const bashTool = createBashTool();
   const bashToolWithEnvNote = {
     ...bashTool,
-    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`run_command\` tool for real Python, uv/pip, Node/npm, ffmpeg, or network work in the isolated execution worker, the \`python\` tool for stateless standard-library Python snippets, and \`codemode\` for JavaScript. Bash does have network access (e.g. curl works). Commands run as the non-root agent user (uid 1000) and /app is root-owned, so expect permission errors outside /workspace. Only /workspace/artifacts, /workspace/bin, /workspace/extensions, and /workspace/skills persist across container recreation; writes elsewhere under /workspace or to /tmp are lost on redeploy — keep durable files in those four directories.`
+    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`run_command\` tool for real Python, uv/pip, Node/npm, ffmpeg, or network work in the isolated execution worker, the \`python\` tool for stateless standard-library Python snippets, and \`codemode\` for JavaScript. Bash does have network access (e.g. curl works). Commands run as the non-root agent user (uid 1000) and /app is root-owned, so expect permission errors outside /workspace. This container's /tmp and environment variables are its own — the worker has separate /tmp and env, so check inside the lane you use. Only /workspace/artifacts, /workspace/bin, /workspace/extensions, and /workspace/skills persist across container recreation; writes elsewhere under /workspace or to /tmp are lost on redeploy — keep durable files in those four directories.`
   };
   // Generic isolated worker execution path; local coding tools stay local.
   const run_command = createRunCommandTool();
@@ -168,7 +169,15 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   harnessRef = harness;
   harness.resume();
   void harness.closed.then((end) => {
+    harnessStatus.markClosed(end);
     if (end.kind === 'failed') console.error('[agent] harness failed and closed:', end.error);
+    // Unexpected closure: /api/health now reports not-ready and we exit nonzero
+    // so Docker's restart policy revives the process. Deliberate shutdown paths
+    // (SIGTERM/SIGINT/reload_harness) have already set shutdownPromise.
+    if (!shutdownPromise) {
+      if (end.kind !== 'failed') console.error(`[agent] harness closed unexpectedly (${end.kind}); exiting for restart`);
+      void shutdownAndExit(1);
+    }
   });
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, () => void shutdownAndExit(0));

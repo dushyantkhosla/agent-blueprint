@@ -1,16 +1,7 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { DropdownMenu as Primitive } from 'bits-ui';
+	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
 
-  let {
-    class: className = '',
-    ariaLabel,
-    children
-  }: {
-    class?: string;
-    ariaLabel?: string;
-    children?: Snippet;
-  } = $props();
+	let { ref = $bindable(null), ...restProps }: DropdownMenuPrimitive.TriggerProps = $props();
 </script>
 
-<Primitive.Trigger class={className} aria-label={ariaLabel}>{@render children?.()}</Primitive.Trigger>
+<DropdownMenuPrimitive.Trigger bind:ref data-slot="dropdown-menu-trigger" {...restProps} />

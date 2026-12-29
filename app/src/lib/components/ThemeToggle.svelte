@@ -29,7 +29,7 @@
       'inline-flex h-8 w-8 items-center justify-center rounded-md border bg-background transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
       className
     )}
-    ariaLabel="Theme"
+    aria-label="Theme"
   >
     <ActiveIcon class="h-4 w-4" aria-hidden="true" />
   </DropdownMenuTrigger>

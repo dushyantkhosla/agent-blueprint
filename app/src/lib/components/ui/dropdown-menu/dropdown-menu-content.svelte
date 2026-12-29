@@ -1,30 +1,31 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { DropdownMenu as Primitive } from 'bits-ui';
-  import { cn } from '$lib/utils';
+	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
+	import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
+	import DropdownMenuPortal from "./dropdown-menu-portal.svelte";
+	import type { ComponentProps } from "svelte";
 
-  let {
-    class: className = '',
-    align = 'end',
-    sideOffset = 6,
-    children
-  }: {
-    class?: string;
-    align?: 'start' | 'center' | 'end';
-    sideOffset?: number;
-    children?: Snippet;
-  } = $props();
+	let {
+		ref = $bindable(null),
+		sideOffset = 6,
+		align = "end",
+		portalProps,
+		class: className,
+		...restProps
+	}: DropdownMenuPrimitive.ContentProps & {
+		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof DropdownMenuPortal>>;
+	} = $props();
 </script>
 
-<Primitive.Portal>
-  <Primitive.Content
-    {align}
-    {sideOffset}
-    class={cn(
-      'z-50 min-w-[11rem] overflow-hidden rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg outline-none',
-      className
-    )}
-  >
-    {@render children?.()}
-  </Primitive.Content>
-</Primitive.Portal>
+<DropdownMenuPortal {...portalProps}>
+	<DropdownMenuPrimitive.Content
+		bind:ref
+		data-slot="dropdown-menu-content"
+		{sideOffset}
+		{align}
+		class={cn(
+			"z-50 min-w-[11rem] overflow-hidden rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg outline-none",
+			className
+		)}
+		{...restProps}
+	/>
+</DropdownMenuPortal>

@@ -685,6 +685,14 @@ describe('run_command against a fake worker', () => {
     assert.match(soul, /worker-scoped credentials/i);
     assert.match(soul, /public IPv4|public internet|egress/i);
     assert.match(soul, /best-effort|not a security boundary/i);
+    // Detail lives in sister files the core soul points to, read on demand.
+    for (const sister of ['soul-worker.md', 'soul-memory.md', 'soul-voice.md']) {
+      assert.match(soul, new RegExp(sister.replace('.', '\\.')));
+      readFileSync(new URL(`../../workspace/${sister}`, import.meta.url), 'utf8');
+    }
+    const workerDetail = readFileSync(new URL('../../workspace/soul-worker.md', import.meta.url), 'utf8');
+    assert.match(workerDetail, /Staging and skill promotion/);
+    assert.match(workerDetail, /not a security boundary/i);
   });
 
   it('reads WORKER_URL, WORKER_AUTH_TOKEN and WORKER_MAX_TIMEOUT_SECONDS by default', async () => {

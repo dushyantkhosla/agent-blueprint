@@ -12,14 +12,12 @@
     ChevronRight,
     Copy,
     Download,
-    Ellipsis,
     Eye,
     EyeOff,
     FileText,
     GitFork,
     LoaderCircle,
     LogOut,
-    Menu,
     Monitor,
     Moon,
     PanelLeft,
@@ -27,6 +25,7 @@
     PanelLeftOpen,
     Plus,
     RefreshCw,
+    Settings,
     Sparkles,
     Square,
     Sun,
@@ -35,19 +34,20 @@
   import Markdown from '$lib/components/Markdown.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
-  import { Dialog } from '$lib/components/ui/dialog';
-  import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger
-  } from '$lib/components/ui/dropdown-menu';
-  import { ScrollArea } from '$lib/components/ui/scroll-area';
+  import Dialog from '$lib/components/AppDialog.svelte';
+  import * as Collapsible from '$lib/components/ui/collapsible';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import * as InputGroup from '$lib/components/ui/input-group';
+  import * as MessageUI from '$lib/components/ui/message';
+  import * as Bubble from '$lib/components/ui/bubble';
+  import * as Trace from '$lib/components/ui/trace';
+  import * as Select from '$lib/components/ui/select';
+  import * as ToggleGroup from '$lib/components/ui/toggle-group';
+  import ScrollArea from '$lib/components/AppScrollArea.svelte';
   import { Separator } from '$lib/components/ui/separator';
-  import { Sheet } from '$lib/components/ui/sheet';
-  import { Textarea } from '$lib/components/ui/textarea';
+  import Sheet from '$lib/components/AppSheet.svelte';
   import { cn, formatBytes, formatTime } from '$lib/utils';
+  import type { Palette } from '$lib/palette';
   import { blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
   import { splitVoiceReply } from '$lib/voice-reply';
   import {
@@ -101,16 +101,19 @@
   let artifacts = $state<ArtifactInfo[]>([]);
   let loading = $state(true);
   let sending = $state(false);
+  let forking = $state(false);
   let errorMessage = $state('');
   let streamError = $state('');
   let draft = $state('');
   let mobileSidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  let recentChatsOpen = $state(true);
+  let settingsOpen = $state(false);
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
   // Tool calls, results, and reasoning are noise for most turns: hidden by
-  // default, toggleable (and persisted) from the hamburger menu.
+  // default, toggleable (and persisted) from the sidebar.
   const SHOW_TOOL_DETAILS_KEY = 'agent.chat.showToolDetails';
   const SIDEBAR_COLLAPSED_KEY = 'agent.chat.sidebarCollapsed';
   let showToolDetails = $state(false);
@@ -144,11 +147,21 @@
     { value: 'dark', label: 'Dark', icon: Moon },
     { value: 'system', label: 'System', icon: Monitor }
   ];
+  const paletteOptions: Array<{ value: Palette; label: string }> = [
+    { value: 'catppuccin', label: 'Catppuccin' },
+    { value: 'claude', label: 'Claude' },
+    { value: 'neo-brutalism', label: 'Neo Brutalism' },
+    { value: 'starry-night', label: 'Starry Night' },
+    { value: 'soft-pop', label: 'Soft Pop' }
+  ];
   let messagesEl: HTMLDivElement | undefined = $state();
   let wasBusy = false;
 
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
   const chosenModel = $derived(chatModels.find((model) => `${model.provider}:${model.id}` === selectedModel));
+  const modelProviders = $derived(
+    Array.from(new Map(chatModels.map((model) => [model.provider, model.providerName])).entries())
+  );
   const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
@@ -361,19 +374,23 @@
     }
   }
 
-  async function forkConversation(id: number = selectedId ?? 0) {
-    if (!id) return;
+  async function forkConversation(at: number) {
+    const id = selectedId;
+    if (!id || forking) return;
+    forking = true;
     errorMessage = '';
     try {
       const data = await api<{ id: number }>(`/api/conversations/${id}/fork`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({ at })
       });
       await refreshConversations();
       selectConversation(data.id);
     } catch (error) {
       errorMessage = errorText(error);
+    } finally {
+      forking = false;
     }
   }
 
@@ -446,12 +463,16 @@
     }
   }
 
-  function openArtifacts() {
+  async function openArtifacts() {
+    mobileSidebarOpen = false;
+    await tick();
     artifactsOpen = true;
     void refreshArtifacts();
   }
 
-  function openMemory() {
+  async function openMemory() {
+    mobileSidebarOpen = false;
+    await tick();
     void refreshMemory();
     memoryOpen = true;
   }
@@ -544,7 +565,7 @@
 </svelte:head>
 
 {#snippet conversationList()}
-  <ScrollArea class="scroll-thin min-h-0 flex-1 px-2 pb-2">
+  <div class="px-2 pb-2">
     {#if conversations.length === 0}
       <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
     {/if}
@@ -565,25 +586,96 @@
             {#if conversation.parentId}
               <GitFork class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Forked conversation" />
             {/if}
-            <span class="truncate">{conversation.title}</span>
+            <span class="truncate">{conversation.title === 'New conversation' ? 'Untitled chat' : conversation.title}</span>
           </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              class="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
-              ariaLabel="Conversation actions"
-            >
-              <Ellipsis class="h-4 w-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="claude-theme">
-              <DropdownMenuItem onSelect={() => void forkConversation(conversation.id)}>
-                <GitFork class="h-4 w-4" /> Fork from latest
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
       {/each}
     </div>
-  </ScrollArea>
+  </div>
+{/snippet}
+
+{#snippet sidebarContent()}
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="scroll-thin min-h-0 flex-1 overflow-y-auto py-2">
+      <div class="flex flex-col gap-0.5 px-2">
+        <Button variant="ghost" class="w-full justify-start" onclick={() => void newConversation()}>
+          <Plus class="h-4 w-4" /> New conversation
+        </Button>
+        <Button variant="ghost" class="w-full justify-start" onclick={() => void goto('/voice')}>
+          <AudioLines class="h-4 w-4" /> Voice
+        </Button>
+        <Button variant="ghost" class="w-full justify-start" onclick={() => void openArtifacts()}>
+          <FileText class="h-4 w-4" /> Artifacts
+        </Button>
+        <Button variant="ghost" class="w-full justify-start" onclick={() => void openMemory()}>
+          <Brain class="h-4 w-4" /> <span class="flex-1 text-left">Memory</span><Badge variant="secondary">{memory.length}</Badge>
+        </Button>
+      </div>
+
+      <Collapsible.Root bind:open={recentChatsOpen} class="mt-4">
+        <Collapsible.Trigger class="flex w-full items-center gap-2 px-4 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground">
+          <ChevronRight class={cn('h-3.5 w-3.5 transition-transform', recentChatsOpen && 'rotate-90')} />
+          Recent chats
+        </Collapsible.Trigger>
+        <Collapsible.Content>
+          {@render conversationList()}
+        </Collapsible.Content>
+      </Collapsible.Root>
+
+    </div>
+    <Collapsible.Root bind:open={settingsOpen} class="shrink-0 border-t border-border/70">
+      <Collapsible.Content class="scroll-thin max-h-[50dvh] overflow-y-auto">
+        <div class="flex flex-col gap-4 px-4 pb-3 pt-4">
+          <div class="flex flex-col gap-1.5">
+            <span class="text-xs font-medium text-muted-foreground">Color theme</span>
+            <Select.Root type="single" items={paletteOptions} value={theme.palette} onValueChange={(value) => theme.setPalette(value)}>
+              <Select.Trigger class="w-full" aria-label="Color theme">
+                <Select.Value placeholder="Select a theme" />
+              </Select.Trigger>
+              <Select.Content>
+                <Select.Group>
+                  {#each paletteOptions as option (option.value)}
+                    <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
+                  {/each}
+                </Select.Group>
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <fieldset>
+            <legend class="mb-1.5 text-xs font-medium text-muted-foreground">Appearance</legend>
+            <ToggleGroup.Root
+              type="single"
+              size="sm"
+              class="w-full"
+              bind:value={() => theme.preference, (value) => {
+                if (value === 'light' || value === 'dark' || value === 'system') theme.setPreference(value);
+              }}
+            >
+            {#each themeOptions as option (option.value)}
+              <ToggleGroup.Item value={option.value} class="flex-1">
+                <option.icon class="h-3.5 w-3.5" /> {option.label}
+              </ToggleGroup.Item>
+            {/each}
+            </ToggleGroup.Root>
+          </fieldset>
+          <div class="flex flex-col gap-1">
+            <Button variant="ghost" class="w-full justify-start" aria-pressed={showToolDetails} onclick={toggleToolDetails}>
+              {#if showToolDetails}<EyeOff class="h-4 w-4" />{:else}<Eye class="h-4 w-4" />{/if}
+              {showToolDetails ? 'Hide tool details' : 'Show tool details'}
+            </Button>
+            <Button variant="ghost" class="w-full justify-start" onclick={() => void logout()}>
+              <LogOut class="h-4 w-4" /> Sign out
+            </Button>
+          </div>
+        </div>
+      </Collapsible.Content>
+      <Collapsible.Trigger class="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium hover:bg-accent">
+        <Settings class="h-4 w-4" />
+        <span class="flex-1">Settings</span>
+        <ChevronRight class={cn('h-4 w-4 transition-transform', settingsOpen && '-rotate-90')} />
+      </Collapsible.Trigger>
+    </Collapsible.Root>
+  </div>
 {/snippet}
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
@@ -593,19 +685,17 @@
   {@const calls = toolCalls(message)}
   <div class="min-w-0 space-y-3">
     {#if showToolDetails && thinking}
-      <details>
-        <summary
-          class="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md py-0.5 text-xs text-muted-foreground transition hover:text-foreground [&::-webkit-details-marker]:hidden"
-        >
-          <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
-          <Brain class="h-3.5 w-3.5" /> Reasoning
-        </summary>
-        <div
-          class="mt-2 whitespace-pre-wrap rounded-xl border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-muted-foreground"
-        >
-          {thinking}
-        </div>
-      </details>
+      <Trace.Root>
+        <Trace.Collapsible>
+          <Trace.CollapsibleTrigger>
+            <Trace.Line>
+              <Trace.Icon><Brain /></Trace.Icon>
+              <Trace.Title>Reasoning</Trace.Title>
+            </Trace.Line>
+          </Trace.CollapsibleTrigger>
+          <Trace.CollapsibleContent class="whitespace-pre-wrap font-mono text-xs">{thinking}</Trace.CollapsibleContent>
+        </Trace.Collapsible>
+      </Trace.Root>
     {/if}
 
     {#if reply.gist !== null}
@@ -682,12 +772,14 @@
       </div>
     </div>
   {:else if message?.role === 'user'}
-    <div class="group flex justify-end">
-      <div class="max-w-[85%]">
-        <div class="rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed">
+    <MessageUI.Root align="end" class="group">
+      <MessageUI.Content>
+        <Bubble.Root align="end" variant="muted" class="max-w-[85%]">
+          <Bubble.Content class="rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed">
           <div class="whitespace-pre-wrap break-words">{userMessageText(message)}</div>
-        </div>
-        <div class="mt-1.5 flex justify-end opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+          </Bubble.Content>
+        </Bubble.Root>
+        <MessageUI.Footer class="px-0 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
           <button
             type="button"
             class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
@@ -701,12 +793,24 @@
               <Copy class="h-3.5 w-3.5" />
             {/if}
           </button>
-        </div>
-      </div>
-    </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="h-7 w-7 text-muted-foreground"
+            aria-label="Fork conversation from this message"
+            title="Fork from this message"
+            disabled={forking}
+            onclick={() => void forkConversation(entry.id)}
+          >
+            <GitFork class="h-3.5 w-3.5" />
+          </Button>
+        </MessageUI.Footer>
+      </MessageUI.Content>
+    </MessageUI.Root>
   {:else if message?.role === 'assistant'}
     {#if showToolDetails || messageText(message) || (!messageThinking(message) && toolCalls(message).length === 0 && !message.errorMessage && message.stopReason !== 'error')}
-      <div class="group min-w-0">
+      <MessageUI.Root class="group">
+        <MessageUI.Content>
         {@render assistantMessage(message, false)}
         {#if messageText(message)}
           {@const reply = splitVoiceReply(messageText(message))}
@@ -714,9 +818,7 @@
             reply.gist && reply.detail
               ? `${reply.gist}\n\n${reply.detail}`
               : (reply.gist ?? reply.detail)}
-          <div
-            class="mt-1.5 flex items-center gap-1 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
-          >
+          <MessageUI.Footer class="px-0 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
             <button
               type="button"
               class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
@@ -730,27 +832,26 @@
                 <Copy class="h-3.5 w-3.5" />
               {/if}
             </button>
-          </div>
+          </MessageUI.Footer>
         {/if}
-      </div>
+        </MessageUI.Content>
+      </MessageUI.Root>
     {/if}
   {:else if message?.role === 'toolResult'}
     {#if showToolDetails}
-      <details class="rounded-xl border bg-muted/30">
-        <summary
-          class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 font-mono text-[11px] text-muted-foreground [&::-webkit-details-marker]:hidden"
-        >
-          <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
-          <span class="font-semibold text-foreground/80">{message.toolName ?? 'tool'}</span>
-          {#if message.isError}
-            <Badge variant="destructive">error</Badge>
-          {:else}
-            <Badge variant="secondary">result</Badge>
-          {/if}
-        </summary>
-        <pre
-          class="scroll-thin mx-3 mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background/60 p-2.5 font-mono text-[11px]">{toolResultText(message)}</pre>
-      </details>
+      <Trace.Root>
+        <Trace.Collapsible>
+          <Trace.CollapsibleTrigger>
+            <Trace.Line status={message.isError ? 'error' : undefined}>
+              <Trace.Icon><Wrench /></Trace.Icon>
+              <Trace.Title>{message.toolName ?? 'tool'} · {message.isError ? 'error' : 'result'}</Trace.Title>
+            </Trace.Line>
+          </Trace.CollapsibleTrigger>
+          <Trace.CollapsibleContent>
+            <pre class="scroll-thin max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{toolResultText(message)}</pre>
+          </Trace.CollapsibleContent>
+        </Trace.Collapsible>
+      </Trace.Root>
     {/if}
   {:else}
     <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
@@ -763,21 +864,13 @@
 <Sheet
   bind:open={mobileSidebarOpen}
   side="left"
-  title="Conversations"
+  title={health?.agent ?? 'Assistant'}
   class="claude-theme max-w-[18rem]"
 >
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="px-2 pt-2">
-      <button
-        type="button"
-        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent"
-        onclick={() => void newConversation()}
-      >
-        <Plus class="h-4 w-4" /> New conversation
-      </button>
-    </div>
-    {@render conversationList()}
-  </div>
+  {#snippet titleIcon()}
+    <Bot class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+  {/snippet}
+  {@render sidebarContent()}
 </Sheet>
 
 <!-- Artifacts drawer -->
@@ -903,7 +996,7 @@
   <!-- Desktop collapsible sidebar -->
   <aside
     class={cn(
-      'hidden shrink-0 flex-col border-r border-border/70 bg-[hsl(var(--sidebar))] transition-[width] duration-200 md:flex',
+      'hidden shrink-0 flex-col border-r border-border/70 bg-sidebar transition-[width] duration-200 md:flex',
       sidebarCollapsed ? 'w-14' : 'w-64'
     )}
   >
@@ -921,19 +1014,12 @@
       </div>
     {:else}
       <div class="flex h-12 items-center gap-2 px-4">
-        <span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
+        <Bot class="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
         <span class="truncate text-sm font-semibold tracking-tight">{health?.agent ?? 'Assistant'}</span>
       </div>
-      <div class="px-2 pb-1">
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent"
-          onclick={() => void newConversation()}
-        >
-          <Plus class="h-4 w-4" /> New conversation
-        </button>
+      <div class="min-h-0 flex-1">
+        {@render sidebarContent()}
       </div>
-      {@render conversationList()}
     {/if}
   </aside>
 
@@ -944,7 +1030,7 @@
         size="icon-sm"
         class="md:hidden"
         onclick={() => (mobileSidebarOpen = true)}
-        aria-label="Open conversations"
+        aria-label="Open sidebar"
       >
         <PanelLeft class="h-4 w-4" />
       </Button>
@@ -979,62 +1065,7 @@
         {/if}
       </div>
 
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
-          ariaLabel="Menu"
-        >
-          <Menu class="h-4 w-4" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" sideOffset={8} class="claude-theme max-h-[80vh] w-64 overflow-y-auto p-1.5">
-          <DropdownMenuItem onSelect={() => void goto('/voice')}>
-            <AudioLines class="h-4 w-4" /> <span class="flex-1">Voice</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={openArtifacts}>
-            <FileText class="h-4 w-4" /> <span class="flex-1">Artifacts</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={openMemory}>
-            <Brain class="h-4 w-4" /> <span class="flex-1">Memory</span>
-            <Badge variant="secondary">{memory.length}</Badge>
-          </DropdownMenuItem>
 
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void forkConversation()}>
-            <GitFork class="h-4 w-4" /> Fork from latest
-          </DropdownMenuItem>
-
-          <DropdownMenuSeparator />
-          <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            Theme
-          </div>
-          {#each themeOptions as option (option.value)}
-            <DropdownMenuItem onSelect={() => theme.setPreference(option.value)}>
-              <option.icon class="h-4 w-4" />
-              <span class="flex-1">{option.label}</span>
-              {#if theme.preference === option.value}
-                <Check class="h-3.5 w-3.5 text-muted-foreground" />
-              {/if}
-            </DropdownMenuItem>
-          {/each}
-
-          <DropdownMenuSeparator />
-          {@const ToolDetailsIcon = showToolDetails ? EyeOff : Eye}
-          <DropdownMenuItem onSelect={toggleToolDetails}>
-            <ToolDetailsIcon class="h-4 w-4" />
-            <span class="flex-1">
-              {showToolDetails ? 'Hide tool details' : 'Show tool details'}
-            </span>
-            {#if showToolDetails}
-              <Check class="h-3.5 w-3.5 text-muted-foreground" />
-            {/if}
-          </DropdownMenuItem>
-
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void logout()}>
-            <LogOut class="h-4 w-4" /> Sign out
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
     </header>
 
     {#if errorMessage}
@@ -1138,38 +1169,28 @@
             {/each}
 
             {#if showToolDetails && liveTools.length > 0}
-              <div class="space-y-1.5">
+              <Trace.Root>
                 {#each liveTools as tool (tool.callId)}
                   {#if tool.output}
-                    <details class="rounded-xl border bg-muted/30">
-                      <summary
-                        class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"
-                      >
-                        <ChevronRight class="chat-chev h-3.5 w-3.5 transition-transform" />
-                        {#if tool.status === 'done'}
-                          <Check class="h-3.5 w-3.5 text-emerald-600" />
-                        {:else}
-                          <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-                        {/if}
-                        <span class="font-mono font-medium text-foreground/80">{tool.name}</span>
-                        <span class="text-[11px]">{tool.status}</span>
-                      </summary>
-                      <pre
-                        class="scroll-thin mx-3 mb-3 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background/60 p-2.5 font-mono text-[11px] text-muted-foreground">{tool.output}</pre>
-                    </details>
+                    <Trace.Collapsible>
+                      <Trace.CollapsibleTrigger>
+                        <Trace.Line status={tool.status === 'done' ? undefined : 'running'}>
+                          <Trace.Icon><Wrench /></Trace.Icon>
+                          <Trace.Title>{tool.name} · {tool.status}</Trace.Title>
+                        </Trace.Line>
+                      </Trace.CollapsibleTrigger>
+                      <Trace.CollapsibleContent>
+                        <pre class="scroll-thin max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{tool.output}</pre>
+                      </Trace.CollapsibleContent>
+                    </Trace.Collapsible>
                   {:else}
-                    <div class="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-                      {#if tool.status === 'done'}
-                        <Check class="h-3.5 w-3.5 text-emerald-600" />
-                      {:else}
-                        <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-                      {/if}
-                      <span class="font-mono font-medium text-foreground/80">{tool.name}</span>
-                      <span class="text-[11px]">{tool.status}</span>
-                    </div>
+                    <Trace.Line status={tool.status === 'done' ? undefined : 'running'}>
+                      <Trace.Icon><Wrench /></Trace.Icon>
+                      <Trace.Title>{tool.name} · {tool.status}</Trace.Title>
+                    </Trace.Line>
                   {/if}
                 {/each}
-              </div>
+              </Trace.Root>
             {/if}
 
             {#if liveMessage}
@@ -1177,9 +1198,9 @@
               {@const partialThinking = messageThinking(liveMessage)}
               {@const partialCalls = toolCalls(liveMessage)}
               {#if partialText || partialThinking || partialCalls.length > 0}
-                <div class="min-w-0">
+                <MessageUI.Root><MessageUI.Content>
                   {@render assistantMessage(liveMessage, true)}
-                </div>
+                </MessageUI.Content></MessageUI.Root>
               {/if}
             {/if}
 
@@ -1243,74 +1264,75 @@
           </div>
         {/if}
 
-        <div
-          bind:this={composerBox}
-          class="rounded-[1.5rem] border border-border/80 bg-popover shadow-[0_2px_16px_-4px_rgba(0,0,0,0.08)] transition focus-within:border-ring/50 focus-within:shadow-[0_2px_20px_-4px_rgba(0,0,0,0.12)]"
-        >
-          <Textarea
-            bind:value={draft}
-            onkeydown={onComposerKeydown}
-            placeholder={selectedId ? 'Message your agent…' : 'Select a conversation…'}
-            rows={1}
-            class="max-h-48 min-h-[52px] resize-none border-0 bg-transparent px-4 py-3.5 text-[15px] leading-relaxed shadow-none focus-visible:ring-0"
-            disabled={!selectedId}
-          />
-          <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
-            <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-xs">
-              <span class="relative min-w-0 max-w-56 cursor-pointer truncate focus-within:rounded-sm focus-within:outline focus-within:outline-2 focus-within:outline-ring">
-                <span aria-hidden="true">
-                  {#if chosenModel}
-                    <span class="text-muted-foreground">{chosenModel.providerName} / </span><span>{chosenModel.name}</span>
-                  {:else}
-                    <span class="text-muted-foreground">No models available</span>
+        <div bind:this={composerBox}>
+          <form onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
+            <InputGroup.Root class="rounded-[1.5rem] border-border/80 bg-popover shadow-sm">
+              <InputGroup.Textarea
+                bind:value={draft}
+                onkeydown={onComposerKeydown}
+                placeholder={selectedId ? 'Message your agent…' : 'Select a conversation…'}
+                aria-label="Message your agent"
+                rows={1}
+                class="max-h-48 min-h-[52px] px-4 py-3.5 text-[15px] leading-relaxed"
+                disabled={!selectedId}
+              />
+              <InputGroup.Addon align="block-end" class="flex-wrap justify-between gap-2">
+                <div class="flex min-w-0 flex-wrap items-center gap-1">
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger>
+                      {#snippet child({ props })}
+                        <InputGroup.Button {...props} variant="outline" size="sm" class="rounded-full" aria-label="Model" disabled={chatModels.length === 0}>
+                          <span class="max-w-48 truncate">{chosenModel?.name ?? 'No models available'}</span>
+                          <ChevronDown />
+                        </InputGroup.Button>
+                      {/snippet}
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Content align="start" class="max-h-[50vh] min-w-56 overflow-y-auto">
+                      <DropdownMenu.RadioGroup bind:value={() => selectedModel, (value) => changeModel(value)}>
+                        {#each modelProviders as [provider, providerName] (provider)}
+                          <DropdownMenu.Group>
+                            <DropdownMenu.Label>{providerName}</DropdownMenu.Label>
+                            {#each chatModels.filter((model) => model.provider === provider) as model (`${model.provider}:${model.id}`)}
+                              <DropdownMenu.RadioItem value={`${model.provider}:${model.id}`} closeOnSelect>{model.name}</DropdownMenu.RadioItem>
+                            {/each}
+                          </DropdownMenu.Group>
+                        {/each}
+                      </DropdownMenu.RadioGroup>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Root>
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger>
+                      {#snippet child({ props })}
+                        <InputGroup.Button {...props} variant="outline" size="sm" class="rounded-full" aria-label="Thinking level" disabled={!chosenModel}>
+                          <span class="capitalize">{thinkingLevel || 'Thinking'}</span><ChevronDown />
+                        </InputGroup.Button>
+                      {/snippet}
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Content align="start">
+                      <DropdownMenu.Group>
+                        <DropdownMenu.Label>Thinking level</DropdownMenu.Label>
+                        <DropdownMenu.RadioGroup bind:value={thinkingLevel}>
+                          {#each chosenModel?.thinkingLevels ?? [] as level (level)}
+                            <DropdownMenu.RadioItem value={level} closeOnSelect><span class="capitalize">{level}</span></DropdownMenu.RadioItem>
+                          {/each}
+                        </DropdownMenu.RadioGroup>
+                      </DropdownMenu.Group>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Root>
+                </div>
+                <div class="ml-auto flex items-center gap-1.5">
+                  {#if busy}
+                    <InputGroup.Button variant="outline" size="icon-sm" class="rounded-full" onclick={() => void abortRun()} aria-label="Stop" title="Stop">
+                      <Square />
+                    </InputGroup.Button>
                   {/if}
-                </span>
-                <select aria-label="Model" value={selectedModel} onchange={(event) => changeModel(event.currentTarget.value)} class="absolute inset-0 h-full w-full cursor-pointer opacity-0">
-                  {#if chatModels.length === 0}<option value="">No models available</option>{/if}
-                  {#each chatModels as model (`${model.provider}:${model.id}`)}
-                    <option value={`${model.provider}:${model.id}`}>{model.providerName} / {model.name}</option>
-                  {/each}
-                </select>
-              </span>
-              <span class="relative ml-2 inline-flex cursor-pointer items-center gap-1 text-muted-foreground focus-within:rounded-sm focus-within:outline focus-within:outline-2 focus-within:outline-ring">
-                <span aria-hidden="true" class="capitalize">{thinkingLevel}</span>
-                <ChevronDown aria-hidden="true" class="h-3 w-3" />
-                <select aria-label="Thinking level" bind:value={thinkingLevel} disabled={!chosenModel} class="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed">
-                  {#each chosenModel?.thinkingLevels ?? [] as level}
-                    <option value={level}>{level}</option>
-                  {/each}
-                </select>
-              </span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              {#if busy}
-                <Button
-                  variant="outline"
-                  size="icon"
-                  class="rounded-full"
-                  onclick={() => void abortRun()}
-                  aria-label="Stop"
-                  title="Stop"
-                >
-                  <Square class="h-3.5 w-3.5" />
-                </Button>
-              {/if}
-              <Button
-                size="icon"
-                class="rounded-full"
-                onclick={() => void sendMessage()}
-                disabled={!selectedId || !draft.trim() || sending || busy || !chosenModel || !thinkingLevel}
-                aria-label="Send message"
-                title="Send"
-              >
-                {#if sending}
-                  <LoaderCircle class="h-4 w-4 animate-spin" />
-                {:else}
-                  <ArrowUp class="h-4 w-4" />
-                {/if}
-              </Button>
-            </div>
-          </div>
+                  <InputGroup.Button type="submit" variant="default" size="icon-sm" class="rounded-full" disabled={!selectedId || !draft.trim() || sending || busy || !chosenModel || !thinkingLevel} aria-label="Send message" title="Send">
+                    {#if sending}<LoaderCircle class="animate-spin" />{:else}<ArrowUp />{/if}
+                  </InputGroup.Button>
+                </div>
+              </InputGroup.Addon>
+            </InputGroup.Root>
+          </form>
         </div>
       </div>
     </div>

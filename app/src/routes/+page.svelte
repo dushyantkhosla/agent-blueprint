@@ -18,12 +18,9 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
-  import { latestConversation, readStoredConversationId } from '$lib/conversation-selection';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
-  import type { ConversationSummary } from '$lib/types';
 
   let health = $state<{ agent: string; provider?: string; model: string } | null>(null);
-  let current = $state<ConversationSummary | null>(null);
   let signingOut = $state(false);
 
   const themeOptions: Array<{ value: ThemePreference; label: string; icon: typeof Sun }> = [
@@ -42,18 +39,6 @@
       if (response.ok) health = (await response.json()) as { agent: string; provider?: string; model: string };
     } catch {
       // Header falls back to defaults.
-    }
-    try {
-      const response = await fetch('/api/conversations');
-      if (!response.ok) return;
-      const data = (await response.json()) as { conversations?: ConversationSummary[] };
-      const conversations = Array.isArray(data.conversations) ? data.conversations : [];
-      const stored = readStoredConversationId();
-      current =
-        (stored !== null ? conversations.find((conversation) => conversation.id === stored) : undefined) ??
-        latestConversation(conversations);
-    } catch {
-      // Conversation context is informational only.
     }
   }
 
@@ -82,7 +67,7 @@
     <DropdownMenu>
       <DropdownMenuTrigger
         class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        ariaLabel="Menu"
+        aria-label="Menu"
       >
         <Menu class="h-4 w-4" />
       </DropdownMenuTrigger>
@@ -182,14 +167,6 @@
           </div>
         </a>
       </div>
-
-      <p class="mt-6 text-center text-xs text-muted-foreground">
-        {#if current}
-          Shared conversation · <span class="font-medium text-foreground">{current.title}</span>
-        {:else}
-          A new shared conversation starts when you choose.
-        {/if}
-      </p>
     </div>
   </main>
 </div>

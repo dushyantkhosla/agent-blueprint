@@ -3,7 +3,8 @@
 // Requires Node >= 22.6 (type stripping); no npm packages needed.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { listConversations } from '../src/lib/server/conversations.ts';
+import { forkAgentConversation, listConversations } from '../src/lib/server/conversations.ts';
+import { readFileSync } from 'node:fs';
 
 type FakeMessage = { role?: string; content?: unknown; timestamp?: number };
 type FakeEntry = { id: number; model: FakeMessage[] };
@@ -98,5 +99,30 @@ describe('listConversations', () => {
     assert.equal(byId.get(1), `${'x'.repeat(77)}…`);
     assert.equal(byId.get(2), 'New conversation');
     assert.equal(byId.get(3), 'New conversation');
+  });
+});
+
+describe('forking from a message', () => {
+  it('passes the chosen entry to the conversation fork rather than using the latest entry', async () => {
+    const calls: number[] = [];
+    const forked = { id: 8 };
+    const runtime = {
+      harness: {
+        conversation: async () => ({
+          entries: async () => { throw new Error('must not fetch the latest entry'); },
+          fork: async (at: number) => { calls.push(at); return forked; }
+        })
+      }
+    } as never;
+    assert.equal(await forkAgentConversation(runtime, 1 as never, 42 as never), forked);
+    assert.deepEqual(calls, [42]);
+  });
+
+  it('offers the action on user entries and sends their entry id', () => {
+    const page = readFileSync(new URL('../src/routes/chat/+page.svelte', import.meta.url), 'utf8');
+    const userTurn = page.split("{:else if message?.role === 'user'}")[1]?.split("{:else if message?.role === 'assistant'}")[0];
+    assert.match(userTurn ?? '', /forkConversation\(entry\.id\)/);
+    assert.match(page, /JSON\.stringify\(\{ at \}\)/);
+    assert.doesNotMatch(page, /Fork from latest/);
   });
 });

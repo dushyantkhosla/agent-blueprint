@@ -22,7 +22,7 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import * as Collapsible from '$lib/components/ui/collapsible';
-  import { Dialog } from '$lib/components/ui/dialog';
+  import Dialog from '$lib/components/AppDialog.svelte';
   import {
     DropdownMenu,
     DropdownMenuContent,
@@ -389,7 +389,7 @@
     <DropdownMenu>
       <DropdownMenuTrigger
         class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        ariaLabel="Menu"
+        aria-label="Menu"
       >
         <Menu class="h-4 w-4" />
       </DropdownMenuTrigger>

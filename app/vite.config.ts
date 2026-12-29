@@ -1,4 +1,5 @@
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 // Local dev: mirror Caddy's split between the SvelteKit page and the speech
@@ -7,7 +8,7 @@ import { defineConfig } from 'vite';
 const voiceGatewayDevUrl = process.env.VOICE_GATEWAY_DEV_URL ?? 'http://127.0.0.1:8001';
 
 export default defineConfig({
-  plugins: [sveltekit()],
+  plugins: [tailwindcss(), sveltekit()],
   server: {
     // Let the voice-gateway container reach this dev server as host.docker.internal.
     allowedHosts: ['host.docker.internal', 'localhost', '127.0.0.1'],

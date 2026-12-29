@@ -71,6 +71,20 @@ describe('Chat turn selector', () => {
     assert.ok(!source.includes('queueMode'));
     assert.ok(!source.includes('?? chatModels[0]'));
   });
+
+  it('uses the AI Elements prompt input and model selector compositions', () => {
+    assert.match(source, /<InputGroup\.Root/);
+    assert.match(source, /<InputGroup\.Textarea/);
+    assert.match(source, /<DropdownMenu\.RadioGroup/);
+    assert.doesNotMatch(source, /<select aria-label="(?:Model|Thinking level)"/);
+  });
+});
+
+describe('chat sidebar', () => {
+  it('distinguishes an untitled saved chat from the new-conversation action', () => {
+    const source = readFileSync(new URL('../src/routes/chat/+page.svelte', import.meta.url), 'utf8');
+    assert.match(source, /conversation\.title === 'New conversation' \? 'Untitled chat' : conversation\.title/);
+  });
 });
 
 describe('Chat tool activity and error projection', () => {

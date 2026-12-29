@@ -38,6 +38,7 @@ const HTTP_ERROR_CODE_MAP: Record<string, string> = {
 };
 
 const RUN_COMMAND_DESCRIPTION =
+  'Use to install and run real things in the worker: packages, binaries, downloads, network work, media, and full Python/Node. For quick standard-library Python over local /workspace files use the Monty python tool, and for lightweight local workspace work use local bash — this worker cannot see local /workspace outside its artifacts/skills/bin mounts. ' +
   'Run a shell command in the separate isolated execution worker container (not the local agent container). ' +
   'Use this for real Python with third-party packages, uv/pip installs, Node/npm, Bash pipelines, ffmpeg/media work, ' +
   'and commands needing public IPv4 network access. The worker has persistent scratch and caches, read-only ' +

@@ -1,8 +1,7 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { DropdownMenu as Primitive } from 'bits-ui';
+	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
 
-  let { children }: { children?: Snippet } = $props();
+	let { open = $bindable(false), ...restProps }: DropdownMenuPrimitive.RootProps = $props();
 </script>
 
-<Primitive.Root>{@render children?.()}</Primitive.Root>
+<DropdownMenuPrimitive.Root bind:open {...restProps} />

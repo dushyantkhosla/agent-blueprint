@@ -1,28 +1,27 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import { DropdownMenu as Primitive } from 'bits-ui';
-  import { cn } from '$lib/utils';
+	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
+	import { cn } from "$lib/utils.js";
 
-  let {
-    class: className = '',
-    disabled = false,
-    onSelect,
-    children
-  }: {
-    class?: string;
-    disabled?: boolean;
-    onSelect?: (event: Event) => void;
-    children?: Snippet;
-  } = $props();
+	let {
+		ref = $bindable(null),
+		class: className,
+		inset,
+		variant = "default",
+		...restProps
+	}: DropdownMenuPrimitive.ItemProps & {
+		inset?: boolean;
+		variant?: "default" | "destructive";
+	} = $props();
 </script>
 
-<Primitive.Item
-  {disabled}
-  {onSelect}
-  class={cn(
-    'relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
-    className
-  )}
->
-  {@render children?.()}
-</Primitive.Item>
+<DropdownMenuPrimitive.Item
+	bind:ref
+	data-slot="dropdown-menu-item"
+	data-inset={inset}
+	data-variant={variant}
+	class={cn(
+		"relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+		className
+	)}
+	{...restProps}
+/>

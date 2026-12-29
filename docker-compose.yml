@@ -51,6 +51,9 @@ services:
       BRAVE_API_KEY: ${BRAVE_API_KEY:-}
     volumes:
       - ./workspace/soul.md:/workspace/soul.md:ro
+      - ./workspace/soul-worker.md:/workspace/soul-worker.md:ro
+      - ./workspace/soul-memory.md:/workspace/soul-memory.md:ro
+      - ./workspace/soul-voice.md:/workspace/soul-voice.md:ro
       - ./workspace/skills:/workspace/skills
       - ./workspace/bin:/workspace/bin
       - ./workspace/extensions:/workspace/extensions

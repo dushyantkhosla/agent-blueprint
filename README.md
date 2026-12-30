@@ -1,4 +1,4 @@
-# Lean Unix-Style Personal Agent Blueprint
+# Agent Blueprint — Lean Unix-Style Personal Agent
 
 A small, production-minded personal agent built on
 [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable).
@@ -478,11 +478,11 @@ extensions keep their existing behavior; only `run_command` uses the worker.
 - **Backup:** stop the service, then archive the named volume (single owner while stopped):
   ```bash
   docker compose stop agent
-  docker run --rm -v agent-blueprint_agent_data:/data -v "$PWD":/backup alpine \
+  docker run --rm -v <project>_agent_data:/data -v "$PWD":/backup alpine \
     tar czf /backup/agent-data-$(date +%F).tgz -C /data .
   docker compose start agent
   ```
-  Adjust the volume name if your Compose project name differs (`docker volume ls`).
+  Replace `<project>` with your Compose project name (usually the checkout directory name); check with `docker volume ls`.
 - **Reset everything:** `docker compose down -v` removes the SQLite data volume, the voice-gateway
   model cache volume (models re-download on next start), and the worker scratch/home/firewall-lease
   volumes. To reset only the worker scratch/cache, stop the worker and remove/reset the compose-

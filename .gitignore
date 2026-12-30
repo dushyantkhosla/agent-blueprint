@@ -1,9 +1,17 @@
 .env
+
 app/node_modules
 app/.svelte-kit
 app/build
+
 workspace/artifacts/*
+workspace/bin/*
+workspace/skills/*
+
 !workspace/artifacts/.gitkeep
 *.log
 .DS_Store
 app/.dev-data
+
+.devbox
+devbox.compose.yml

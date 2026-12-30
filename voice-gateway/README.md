@@ -146,8 +146,8 @@ only reachable on `agent-net`; host port 8000 is not opened.
 # PWA + API health (through Caddy):
 curl -fsS http://127.0.0.1:3000/api/health | jq
 
-# Gateway health from inside the shared network:
-docker exec agent-web wget -qO- http://voice-gateway:8000/api/health | jq
+# Gateway health from inside the shared network (<prefix> defaults to assistant):
+docker exec "${AGENT_CONTAINER_PREFIX:-assistant}-web" wget -qO- http://voice-gateway:8000/api/health | jq
 
 # From the repository root (integrated stack is the root compose project):
 docker compose ps
@@ -194,14 +194,14 @@ volume:
 ```bash
 # Integrated stack (root compose; root .env carries PWA_AUTH_TOKEN etc.):
 PI_DURABLE_SOCKET=/run/pi-durable/pi.sock docker compose --profile socket up -d
-docker compose ps                         # includes voice-gateway-pi-socket
-# Standalone equivalent: same command in this directory with this compose.yaml.
+docker compose ps                         # includes <prefix>-pi-socket-proxy
+# Standalone equivalent: same command in this directory with this compose.yaml
+# (includes voice-gateway-pi-socket).
 ```
 
 The gateway then uses `/run/pi-durable/pi.sock`; no request uses TCP between the gateway and Pi Durable.
-`socat` forwards to the agent service (`agent:3000` in the root compose, `agent-blueprint:3000` in the
-standalone file) on `agent-net`. Nothing in Pi Durable is modified. For a different container name,
-adjust the proxy's `TCP:` target in the relevant compose file.
+`socat` forwards to the `agent:3000` service on `agent-net` in both compose files. Nothing in Pi Durable
+is modified. For a different container name, adjust the proxy's `TCP:` target in the relevant compose file.
 
 To use an existing socket server instead of the sidecar, mount it at the configured path and leave the
 profile off.
@@ -331,7 +331,7 @@ legacy `INPUT_SAMPLE_RATE` / `OUTPUT_SAMPLE_RATE` environment variables are igno
 | Variable | Default | Purpose |
 |---|---|---|
 | `VOICE_GATEWAY_HOST` / `VOICE_GATEWAY_PORT` | `127.0.0.1` / `8000` | Native/standalone bind address/port. Integrated Compose publishes no gateway host port; the Caddy `web` service on port 3000 proxies `/voice`. `compose.standalone.yaml` maps `${VOICE_GATEWAY_PORT}:8000` on loopback for gateway-only development. |
-| `PI_DURABLE_URL` | `http://127.0.0.1:3000` native, `http://agent-blueprint:3000` Compose | Pi Durable HTTP base URL. |
+| `PI_DURABLE_URL` | `http://127.0.0.1:3000` native, `http://agent:3000` Compose | Pi Durable HTTP base URL. |
 | `PI_DURABLE_SOCKET` | unset | Mounted Unix socket path; when set, the same REST/SSE API is used over UDS instead of TCP. |
 | `PWA_AUTH_TOKEN` | falls back to legacy alias `PI_DURABLE_TOKEN` | Canonical session token; set it to Pi Durable's `PWA_AUTH_TOKEN`. Never sent to the browser. `PI_DURABLE_TOKEN` is still accepted as an alias when `PWA_AUTH_TOKEN` is unset, and `PWA_AUTH_TOKEN` wins when both differ. |
 | `MOCK_AGENT` / `--mock-agent` | `false` | Use the in-process deterministic agent. CLI flag wins. |
@@ -516,12 +516,12 @@ same-origin through Caddy (`/voice` → `voice-gateway:8000`); no page or consol
 |---|---|
 | `401` / agent unauthorized | `PWA_AUTH_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` is still accepted when unset). In the integrated root compose the gateway reads the single root `.env`; only the standalone compose in this directory reads `voice-gateway/.env` — check you're editing the file your stack actually uses. |
 | Compose: network `agent-net` not found | The network is external in both compose files; `pnpm deploy`/`scripts/dev.sh` create it if missing, otherwise: `docker network create agent-net`. For a separately managed Pi Durable container, attach it once with `docker network connect`. |
-| Compose: host `agent-blueprint` not found | Start Pi Durable from the repository root Compose file, or set `PI_DURABLE_URL=http://<container-name>:3000` for an external container. |
+| Compose: host `agent` not found | Start the Agent Blueprint stack from the repository root Compose file, or set `PI_DURABLE_URL=http://<container-name>:3000` for an external container. |
 | Voice control says unavailable / `conversation_in_use` | Make sure `voice-gateway` is running in `voice-gateway/`; close any other voice-enabled tab for that conversation, wait for cleanup, then toggle Voice off/on. Text still works while voice is unavailable. |
-| Gateway unreachable through port 3000 | Check `docker ps` for `agent-web` (Caddy), `voice-gateway`, and `agent-blueprint`; `docker logs agent-web` shows proxy errors for `/voice`. |
+| Gateway unreachable through port 3000 | Check `docker ps` for `<prefix>-web` (Caddy), `<prefix>-voice-gateway`, and `<prefix>` (`<prefix>` = `AGENT_CONTAINER_PREFIX`, default `assistant`); `docker logs <prefix>-web` shows proxy errors for `/voice`. |
 | Microphone error | Allow mic permission; use `http://localhost`/`127.0.0.1` or HTTPS; check the browser console for AudioWorklet errors. |
 | Agent interrupts itself while speaking | Use headphones, lower speaker volume, or use push-to-talk; hands-free relies on browser echo cancellation. |
-| First turn takes a long time | Weights are still downloading (`docker compose logs -f voice-gateway`). Gateway `/api/health` (via `docker exec agent-web wget -qO- http://voice-gateway:8000/api/health`) shows `engines.*.loaded`. |
+| First turn takes a long time | Weights are still downloading (`docker compose logs -f voice-gateway`). Gateway `/api/health` (via `docker exec "${AGENT_CONTAINER_PREFIX:-assistant}-web" wget -qO- http://voice-gateway:8000/api/health`) shows `engines.*.loaded`. |
 | No speech detected | Check `VAD_THRESHOLD`; speak after the listening state appears and hold the key while speaking. |
 | Cue never plays in mock mode | Mock turns only delay when they save facts or contain “slow/take your time/think hard”; check `MOCK_TOOL_DELAY` and `SLOW_CUE_*`. |
 | Voice answer is cut off after a reconnect | By design: a run already in progress at reconnect is synced as text/status and never replayed as audio. Ask again or continue in a new turn. |

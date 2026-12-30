@@ -24,8 +24,8 @@ services:
       VOICE_GATEWAY_PORT: 8000
       MODEL_CACHE_DIR: /models
       HF_HOME: /models/huggingface
-      # Container name of the unmodified Pi Durable service on agent-net.
-      PI_DURABLE_URL: ${PI_DURABLE_URL:-http://agent-blueprint:3000}
+      # Agent service on agent-net (root compose); override for an external container.
+      PI_DURABLE_URL: ${PI_DURABLE_URL:-http://agent:3000}
       # Set to /run/pi-durable/pi.sock with the `socket` profile to use UDS.
       PI_DURABLE_SOCKET: ${PI_DURABLE_SOCKET:-}
       # Canonical session token: the same PWA_AUTH_TOKEN the PWA uses.
@@ -59,7 +59,7 @@ services:
     restart: unless-stopped
     command:
       - "UNIX-LISTEN:/run/pi-durable/pi.sock,fork,reuseaddr,mode=666"
-      - "TCP:agent-blueprint:3000"
+      - "TCP:agent:3000"
     volumes:
       - pi_durable_socket:/run/pi-durable
     networks:

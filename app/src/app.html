@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="h-full" data-palette="claude" data-font="jetbrains-mono">
+<html lang="en" class="h-full" data-palette="claude" data-font="jetbrains-mono" data-font-size="default">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -26,6 +26,8 @@
           root.dataset.palette = ['bubblegum', 'candyland', 'catppuccin', 'claude', 'nature', 'neo-brutalism', 'starry-night', 'soft-pop', 'tangerine'].includes(palette) ? palette : 'claude';
           var font = localStorage.getItem('agent.theme.font');
           root.dataset.font = ['jetbrains-mono', 'fira-code', 'google-sans-code', 'dm-mono', 'geist-mono'].includes(font) ? font : 'jetbrains-mono';
+          var fontSize = localStorage.getItem('agent.theme.fontSize');
+          root.dataset.fontSize = ['small', 'default', 'large', 'extra-large'].includes(fontSize) ? fontSize : 'default';
           root.classList.toggle('dark', dark);
           root.style.colorScheme = dark ? 'dark' : 'light';
           var meta = document.querySelector('meta[name="theme-color"]');

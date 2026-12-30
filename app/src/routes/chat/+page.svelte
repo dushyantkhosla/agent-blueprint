@@ -18,7 +18,6 @@
     EyeOff,
     FileText,
     GitFork,
-    LoaderCircle,
     LogOut,
     Plus,
     RefreshCw,
@@ -29,23 +28,30 @@
     Wrench
   } from '@lucide/svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import { Alert, AlertAction, AlertDescription, AlertTitle } from '$lib/components/ui/alert';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
-  import Dialog from '$lib/components/AppDialog.svelte';
   import * as Collapsible from '$lib/components/ui/collapsible';
+  import * as Command from '$lib/components/ui/command';
   import * as ContextMenu from '$lib/components/ui/context-menu';
+  import Dialog from '$lib/components/AppDialog.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '$lib/components/ui/empty';
   import * as InputGroup from '$lib/components/ui/input-group';
+  import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker';
   import * as MessageUI from '$lib/components/ui/message';
   import * as Bubble from '$lib/components/ui/bubble';
-  import * as Trace from '$lib/components/ui/trace';
+  import * as ScrollArea from '$lib/components/ui/scroll-area';
   import * as Select from '$lib/components/ui/select';
-  import ScrollArea from '$lib/components/AppScrollArea.svelte';
   import { Separator } from '$lib/components/ui/separator';
   import * as Sidebar from '$lib/components/ui/sidebar';
   import Sheet from '$lib/components/AppSheet.svelte';
+  import { Spinner } from '$lib/components/ui/spinner';
+  import * as Toggle from '$lib/components/ui/toggle';
+  import * as Tooltip from '$lib/components/ui/tooltip';
+  import * as Trace from '$lib/components/ui/trace';
   import { cn, formatBytes, formatTime } from '$lib/utils';
-  import type { FontPreset } from '$lib/font';
+  import { FONT_SIZE_OPTIONS, type FontPreset } from '$lib/font';
   import type { Palette } from '$lib/palette';
   import { assistantMessageStats, blocks, messageText, runFailureUserMessage, userMessageText } from '$lib/chat-messages';
   import { splitWrittenAnswer } from '$lib/voice/written-answer';
@@ -203,6 +209,7 @@
     { value: 'dm-mono', label: 'DM Mono' },
     { value: 'geist-mono', label: 'Geist Mono' }
   ];
+  const fontSizeOptions = FONT_SIZE_OPTIONS;
   let messagesEl: HTMLDivElement | undefined = $state();
   let wasBusy = false;
 
@@ -233,15 +240,6 @@
     tick().then(() => {
       if (atBottom && messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     });
-  });
-
-  $effect(() => {
-    // Grow the composer with its content, like a chat prompt box.
-    chat.draft;
-    const el = composerBox?.querySelector('textarea');
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
   });
 
   $effect(() => {
@@ -735,6 +733,21 @@
             </Select.Root>
           </div>
           <div class="flex flex-col gap-1.5">
+            <span class="text-xs font-medium text-muted-foreground">Font size</span>
+            <Select.Root type="single" items={fontSizeOptions} value={theme.fontSize} onValueChange={(value) => theme.setFontSize(value)}>
+              <Select.Trigger class="w-full" aria-label="Font size">
+                <Select.Value placeholder="Select a font size" />
+              </Select.Trigger>
+              <Select.Content>
+                <Select.Group>
+                  {#each fontSizeOptions as option (option.value)}
+                    <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
+                  {/each}
+                </Select.Group>
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <div class="flex flex-col gap-1.5">
             <span class="text-xs font-medium text-muted-foreground">Appearance</span>
             <Select.Root type="single" items={themeOptions} value={theme.preference} onValueChange={(value) => theme.setPreference(value)}>
               <Select.Trigger class="w-full" aria-label="Appearance">
@@ -750,10 +763,10 @@
             </Select.Root>
           </div>
           <div class="flex flex-col gap-1">
-            <Button variant="ghost" class="-mx-2 justify-start px-2" aria-pressed={showToolDetails} onclick={toggleToolDetails}>
+            <Toggle.Root class="-mx-2 justify-start px-2" pressed={showToolDetails} onclick={toggleToolDetails}>
               {#if showToolDetails}<EyeOff class="h-4 w-4 shrink-0" />{:else}<Eye class="h-4 w-4 shrink-0" />{/if}
               <span class="flex-1 text-left">{showToolDetails ? 'Hide tool details' : 'Show tool details'}</span>
-            </Button>
+            </Toggle.Root>
             <Button variant="ghost" class="-mx-2 justify-start px-2" onclick={() => void openHiddenConversations()}>
               <Archive class="h-4 w-4 shrink-0" />
               <span class="flex-1 text-left">Hidden chats</span>
@@ -802,7 +815,7 @@
 
     {#if reply.gist !== null}
       <div class="rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5">
-        <div class="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
+        <div class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-primary">
           <AudioLines class="h-3 w-3" /> Spoken
         </div>
         <div class={cn('claude-prose font-medium', streaming && 'opacity-95')}>
@@ -827,7 +840,7 @@
             <Wrench class="h-3.5 w-3.5 shrink-0" />
             <span class="shrink-0 font-mono font-medium text-foreground/80">{call.name}</span>
             {#if call.arguments !== undefined}
-              <span class="truncate font-mono text-[11px]">{briefArgs(call.arguments)}</span>
+              <span class="truncate font-mono text-xs">{briefArgs(call.arguments)}</span>
             {/if}
           </div>
         {/each}
@@ -839,9 +852,10 @@
     {/if}
 
     {#if streaming}
-      <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <LoaderCircle class="h-3 w-3 animate-spin" /> Streaming…
-      </div>
+      <Marker role="status" class="text-xs">
+        <MarkerIcon><Spinner class="size-3" /></MarkerIcon>
+        <MarkerContent>Streaming…</MarkerContent>
+      </Marker>
     {/if}
 
     {#if !text && !thinking && calls.length === 0 && !streaming && !message.errorMessage}
@@ -849,7 +863,7 @@
     {/if}
 
     {#if stats}
-      <div class="text-[11px] tracking-wide text-muted-foreground/80" aria-label="Response details">
+      <div class="text-xs tracking-wide text-muted-foreground/80" aria-label="Response details">
         {stats}
       </div>
     {/if}
@@ -859,7 +873,7 @@
 {#snippet renderEntry(entry: EntryRecord)}
   {@const message = entry.model?.[0]}
   {#if entry.kind === 'pi.compaction'}
-    <div class="flex items-center gap-3 py-1 text-[11px] text-muted-foreground">
+    <div class="flex items-center gap-3 py-1 text-xs text-muted-foreground">
       <Separator class="flex-1" />
       <span class="flex items-center gap-1.5">
         <Sparkles class="h-3.5 w-3.5" /> Context compacted · raw history kept searchable
@@ -867,13 +881,13 @@
       <Separator class="flex-1" />
     </div>
   {:else if entry.kind === 'pi.reset'}
-    <div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted-foreground">
+    <div class="flex items-center gap-3 text-xs uppercase tracking-wide text-muted-foreground">
       <Separator class="flex-1" /> New context <Separator class="flex-1" />
     </div>
   {:else if entry.kind === VOICE_CONTINUATION_KIND}
     <div class="flex justify-end">
       <div
-        class="flex max-w-[85%] items-start gap-2 rounded-2xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed"
+        class="flex max-w-[85%] items-start gap-2 rounded-2xl bg-muted px-4 py-2.5 text-base leading-relaxed"
       >
         <AudioLines class="mt-1 h-4 w-4 shrink-0 text-muted-foreground" />
         <div class="whitespace-pre-wrap break-words">{voiceContinuationEntryText(entry)}</div>
@@ -883,35 +897,50 @@
     <MessageUI.Root align="end" class="group">
       <MessageUI.Content>
         <Bubble.Root align="end" variant="muted" class="max-w-[85%]">
-          <Bubble.Content class="rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed">
+          <Bubble.Content class="rounded-2xl px-4 py-2.5 text-base leading-relaxed">
           <div class="whitespace-pre-wrap break-words">{userMessageText(message)}</div>
           </Bubble.Content>
         </Bubble.Root>
         <MessageUI.Footer class="px-0 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-          <button
-            type="button"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
-            aria-label="Copy message"
-            title="Copy message"
-            onclick={() => void copyText(`entry-${entry.id}`, userMessageText(message))}
-          >
-            {#if copiedKey === `entry-${entry.id}`}
-              <Check class="h-3.5 w-3.5" />
-            {:else}
-              <Copy class="h-3.5 w-3.5" />
-            {/if}
-          </button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            class="h-7 w-7 text-muted-foreground"
-            aria-label="Fork conversation from this message"
-            title="Fork from this message"
-            disabled={forking}
-            onclick={() => void forkConversation(entry.id)}
-          >
-            <GitFork class="h-3.5 w-3.5" />
-          </Button>
+          <Tooltip.Root>
+            <Tooltip.Trigger>
+              {#snippet child({ props })}
+                <Button
+                  {...props}
+                  variant="ghost"
+                  size="icon-sm"
+                  class="h-7 w-7 text-muted-foreground"
+                  aria-label="Copy message"
+                  onclick={() => void copyText(`entry-${entry.id}`, userMessageText(message))}
+                >
+                  {#if copiedKey === `entry-${entry.id}`}
+                    <Check class="h-3.5 w-3.5" />
+                  {:else}
+                    <Copy class="h-3.5 w-3.5" />
+                  {/if}
+                </Button>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Content>Copy message</Tooltip.Content>
+          </Tooltip.Root>
+          <Tooltip.Root>
+            <Tooltip.Trigger>
+              {#snippet child({ props })}
+                <Button
+                  {...props}
+                  variant="ghost"
+                  size="icon-sm"
+                  class="h-7 w-7 text-muted-foreground"
+                  aria-label="Fork conversation from this message"
+                  disabled={forking}
+                  onclick={() => void forkConversation(entry.id)}
+                >
+                  <GitFork class="h-3.5 w-3.5" />
+                </Button>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Content>Fork from this message</Tooltip.Content>
+          </Tooltip.Root>
         </MessageUI.Footer>
       </MessageUI.Content>
     </MessageUI.Root>
@@ -927,19 +956,27 @@
               ? `${reply.gist}\n\n${reply.detail}`
               : (reply.gist ?? reply.detail)}
           <MessageUI.Footer class="px-0 opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-            <button
-              type="button"
-              class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
-              aria-label="Copy response"
-              title="Copy response"
-              onclick={() => void copyText(`entry-${entry.id}`, copyContent)}
-            >
-              {#if copiedKey === `entry-${entry.id}`}
-                <Check class="h-3.5 w-3.5" />
-              {:else}
-                <Copy class="h-3.5 w-3.5" />
-              {/if}
-            </button>
+            <Tooltip.Root>
+              <Tooltip.Trigger>
+                {#snippet child({ props })}
+                  <Button
+                    {...props}
+                    variant="ghost"
+                    size="icon-sm"
+                    class="h-7 w-7 text-muted-foreground"
+                    aria-label="Copy response"
+                    onclick={() => void copyText(`entry-${entry.id}`, copyContent)}
+                  >
+                    {#if copiedKey === `entry-${entry.id}`}
+                      <Check class="h-3.5 w-3.5" />
+                    {:else}
+                      <Copy class="h-3.5 w-3.5" />
+                    {/if}
+                  </Button>
+                {/snippet}
+              </Tooltip.Trigger>
+              <Tooltip.Content>Copy response</Tooltip.Content>
+            </Tooltip.Root>
           </MessageUI.Footer>
         {/if}
         </MessageUI.Content>
@@ -979,10 +1016,10 @@
         <RefreshCw class={cn('h-3.5 w-3.5', artifactsLoading && 'animate-spin')} /> Refresh
       </Button>
     </div>
-    <ScrollArea class="min-h-0 flex-1 p-3">
+    <ScrollArea.Root class="min-h-0 flex-1 p-3">
       {#if artifactsLoading && artifacts.length === 0}
         <div class="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <LoaderCircle class="h-4 w-4 animate-spin" /> Loading artifacts…
+          <Spinner /> Loading artifacts…
         </div>
       {:else if artifacts.length === 0}
         <div class="py-10 text-center text-sm text-muted-foreground">
@@ -998,7 +1035,7 @@
               </div>
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm font-medium">{artifact.name}</div>
-                <div class="truncate text-[11px] text-muted-foreground">
+                <div class="truncate text-xs text-muted-foreground">
                   {artifact.path} · {formatBytes(artifact.size)} · {formatTime(artifact.modifiedAt)}
                 </div>
               </div>
@@ -1025,7 +1062,7 @@
           {/each}
         </ul>
       {/if}
-    </ScrollArea>
+    </ScrollArea.Root>
   </div>
 </Sheet>
 
@@ -1043,7 +1080,7 @@
         </Button>
       {/if}
     </div>
-    <ScrollArea class="min-h-0 flex-1 p-3">
+    <ScrollArea.Root class="min-h-0 flex-1 p-3">
       {#if hiddenList.length === 0}
         <div class="py-10 text-center text-sm text-muted-foreground">
           <Archive class="mx-auto mb-2 h-7 w-7 opacity-50" />
@@ -1081,7 +1118,7 @@
           {/each}
         </ul>
       {/if}
-    </ScrollArea>
+    </ScrollArea.Root>
   </div>
 </Sheet>
 
@@ -1111,7 +1148,7 @@
           {#each memory as item (item.id)}
             <li class="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
               <div class="flex items-start gap-2">
-                <Badge variant="outline" class="mt-0.5 shrink-0 font-mono text-[10px]">{item.id}</Badge>
+                <Badge variant="outline" class="mt-0.5 shrink-0 font-mono text-xs">{item.id}</Badge>
                 <span class="min-w-0 flex-1 break-words">{item.text}</span>
               </div>
             </li>
@@ -1175,7 +1212,7 @@
   <div class="space-y-3">
     {#if skillsLoading && skills.length === 0}
       <div class="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-        <LoaderCircle class="h-4 w-4 animate-spin" /> Loading skills…
+        <Spinner /> Loading skills…
       </div>
     {:else if skills.length === 0}
       <p class="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
@@ -1183,7 +1220,7 @@
         <code class="rounded bg-muted px-1">/workspace/skills/&lt;name&gt;/SKILL.md</code>.
       </p>
     {:else}
-      <ScrollArea class="max-h-[60dvh] pr-2">
+      <ScrollArea.Root class="max-h-[60dvh] pr-2">
         <ul class="space-y-2">
           {#each skills as skill (skill.path)}
             <li class="rounded-lg border bg-card">
@@ -1195,7 +1232,7 @@
                     {#if skill.description}
                       <div class="mt-0.5 text-xs text-muted-foreground">{skill.description}</div>
                     {/if}
-                    <div class="mt-1 truncate font-mono text-[10px] text-muted-foreground/80">{skill.path}</div>
+                    <div class="mt-1 truncate font-mono text-xs text-muted-foreground/80">{skill.path}</div>
                   </div>
                 </summary>
                 <pre class="scroll-thin max-h-72 overflow-auto whitespace-pre-wrap break-words border-t bg-muted/20 px-3 py-2.5 font-mono text-xs">{skill.body}</pre>
@@ -1203,7 +1240,7 @@
             </li>
           {/each}
         </ul>
-      </ScrollArea>
+      </ScrollArea.Root>
     {/if}
   </div>
 </Dialog>
@@ -1224,12 +1261,12 @@
           {selectedSummary?.title ?? 'New conversation'}
         </h1>
         {#if busy}
-          <span class="hidden items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
-            <LoaderCircle class="h-3 w-3 animate-spin" /> Working
+          <span class="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
+            <Spinner class="size-3" /> Working
           </span>
         {/if}
         {#if compactions.length > 0}
-          <span class="hidden items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
+          <span class="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
             <Sparkles class="h-3 w-3" /> Compacting
           </span>
         {/if}
@@ -1239,27 +1276,31 @@
     </header>
 
     {#if chat.errorMessage}
-      <div class="flex items-center justify-between gap-3 border-b bg-destructive/10 px-4 py-2 text-xs text-destructive">
-        <span class="min-w-0 break-words">{chat.errorMessage}</span>
-        <button type="button" class="shrink-0 font-medium underline" onclick={() => (chat.errorMessage = '')}>
-          dismiss
-        </button>
-      </div>
+      <Alert variant="destructive" class="rounded-none border-x-0 border-t-0 py-2 text-xs">
+        <AlertDescription class="min-w-0 break-words text-destructive">{chat.errorMessage}</AlertDescription>
+        <AlertAction>
+          <Button variant="link" size="sm" class="h-auto p-0 text-xs font-medium underline" onclick={() => (chat.errorMessage = '')}>
+            dismiss
+          </Button>
+        </AlertAction>
+      </Alert>
     {/if}
     {#if streamError}
-      <div class="border-b bg-amber-500/10 px-4 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
-        {streamError}
-      </div>
+      <Alert class="rounded-none border-x-0 border-t-0 border-amber-500/30 bg-amber-500/10 py-1.5 text-xs text-amber-700 dark:text-amber-400">
+        <AlertDescription class="text-amber-700 dark:text-amber-400">{streamError}</AlertDescription>
+      </Alert>
     {/if}
     {#if compactionFailure}
       <div class="mx-auto w-full max-w-3xl px-4 pt-2 sm:px-6">
-        <p class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-          {#if showToolDetails}
-            Compaction failed: {compactionFailure.error}
-          {:else}
-            Couldn't compact conversation context.
-          {/if}
-        </p>
+        <Alert variant="destructive" class="py-2 text-xs">
+          <AlertDescription class="text-destructive">
+            {#if showToolDetails}
+              Compaction failed: {compactionFailure.error}
+            {:else}
+              Couldn't compact conversation context.
+            {/if}
+          </AlertDescription>
+        </Alert>
       </div>
     {/if}
 
@@ -1271,67 +1312,81 @@
       >
         <div class="mx-auto w-full max-w-3xl space-y-3 px-4 py-6 sm:px-6">
           {#if loading}
-            <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <LoaderCircle class="h-4 w-4 animate-spin" /> Loading workspace…
-            </div>
+            <Marker role="status" class="justify-center py-16 text-sm">
+              <MarkerIcon><Spinner /></MarkerIcon>
+              <MarkerContent>Loading workspace…</MarkerContent>
+            </Marker>
           {:else if !view}
-            <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <LoaderCircle class="h-4 w-4 animate-spin" /> Connecting to conversation…
-            </div>
+            <Marker role="status" class="justify-center py-16 text-sm">
+              <MarkerIcon><Spinner /></MarkerIcon>
+              <MarkerContent>Connecting to conversation…</MarkerContent>
+            </Marker>
           {:else}
             {#if view.before}
-              <p class="rounded-lg bg-muted/40 px-3 py-2 text-center text-[11px] text-muted-foreground">
+              <p class="rounded-lg bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground">
                 Earlier transcript entries are outside the UI window. The agent can still retrieve them with
                 <code class="rounded bg-background px-1">search_history</code>.
               </p>
             {/if}
 
             {#if visibleEntries.length === 0 && !liveMessage && !busy}
-              <div class="flex flex-col items-center py-14 text-center sm:py-20">
-                <div class="mb-4 flex size-10 items-center justify-center rounded-full border border-primary/25 bg-primary/10">
-                  <Bot class="h-5 w-5 text-primary" />
-                </div>
-                <h2 class="text-2xl font-semibold tracking-tight sm:text-[26px]">What should we do?</h2>
-                <p class="mt-2 max-w-md text-sm text-muted-foreground">
-                  A durable agent with tools in
-                  <code class="rounded bg-muted px-1.5 py-0.5 text-[0.85em]">/workspace</code>, persistent
-                  memory, and searchable history.
-                </p>
-                <div class="mt-7 grid w-full max-w-xl gap-2 text-left sm:grid-cols-2">
-                  <button
-                    type="button"
-                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
-                    onclick={() => useSuggestion('List your available skills, scripts, and tools, then explain what you can help me with.')}
-                  >
-                    <span class="font-medium">Inspect capabilities</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">Skills, scripts, and live tools</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
-                    onclick={() => useSuggestion('Remember that I prefer concise answers with practical examples.')}
-                  >
-                    <span class="font-medium">Set a standing preference</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">Uses the hot current-state document</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
-                    onclick={() => useSuggestion('Create a reusable script in /workspace/bin that prints a markdown checklist, make it executable, and document it in /workspace/skills/checklist/SKILL.md.')}
-                  >
-                    <span class="font-medium">Extend yourself</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">Write a script + SKILL.md live</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-xl border border-border/70 bg-popover/60 px-3.5 py-3 text-left text-sm transition hover:bg-accent"
-                    onclick={() => useSuggestion('Create a summary report in /workspace/artifacts/report.md and list the artifacts.')}
-                  >
-                    <span class="font-medium">Produce an artifact</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">File appears in the Artifacts drawer</span>
-                  </button>
-                </div>
-              </div>
+              <Empty class="border-none py-14 sm:py-20">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Bot class="h-5 w-5 text-primary" />
+                  </EmptyMedia>
+                  <EmptyTitle class="text-2xl font-semibold tracking-tight sm:text-[1.7rem]">What should we do?</EmptyTitle>
+                  <EmptyDescription class="max-w-md">
+                    A durable agent with tools in
+                    <code class="rounded bg-muted px-1.5 py-0.5 text-[0.85em]">/workspace</code>, persistent
+                    memory, and searchable history.
+                  </EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent class="mt-3">
+                  <div class="grid w-full max-w-xl gap-2 text-left sm:grid-cols-2">
+                    <Button
+                      variant="outline"
+                      class="h-auto justify-start rounded-xl border-border/70 bg-popover/60 px-3.5 py-3 text-left"
+                      onclick={() => useSuggestion('List your available skills, scripts, and tools, then explain what you can help me with.')}
+                    >
+                      <span class="flex flex-col">
+                        <span class="font-medium">Inspect capabilities</span>
+                        <span class="mt-0.5 text-xs text-muted-foreground">Skills, scripts, and live tools</span>
+                      </span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      class="h-auto justify-start rounded-xl border-border/70 bg-popover/60 px-3.5 py-3 text-left"
+                      onclick={() => useSuggestion('Remember that I prefer concise answers with practical examples.')}
+                    >
+                      <span class="flex flex-col">
+                        <span class="font-medium">Set a standing preference</span>
+                        <span class="mt-0.5 text-xs text-muted-foreground">Uses the hot current-state document</span>
+                      </span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      class="h-auto justify-start rounded-xl border-border/70 bg-popover/60 px-3.5 py-3 text-left"
+                      onclick={() => useSuggestion('Create a reusable script in /workspace/bin that prints a markdown checklist, make it executable, and document it in /workspace/skills/checklist/SKILL.md.')}
+                    >
+                      <span class="flex flex-col">
+                        <span class="font-medium">Extend yourself</span>
+                        <span class="mt-0.5 text-xs text-muted-foreground">Write a script + SKILL.md live</span>
+                      </span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      class="h-auto justify-start rounded-xl border-border/70 bg-popover/60 px-3.5 py-3 text-left"
+                      onclick={() => useSuggestion('Create a summary report in /workspace/artifacts/report.md and list the artifacts.')}
+                    >
+                      <span class="flex flex-col">
+                        <span class="font-medium">Produce an artifact</span>
+                        <span class="mt-0.5 text-xs text-muted-foreground">File appears in the Artifacts drawer</span>
+                      </span>
+                    </Button>
+                  </div>
+                </EmptyContent>
+              </Empty>
             {/if}
 
             {#each visibleEntries as entry (entry.id)}
@@ -1375,49 +1430,60 @@
             {/if}
 
             {#if busy && !liveMessage && (liveTools.length === 0 || !showToolDetails)}
-              <div class="flex items-center gap-2 text-sm text-muted-foreground">
-                <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> Thinking…
-              </div>
+              <Marker role="status" class="text-sm">
+                <MarkerIcon><Spinner class="size-3.5" /></MarkerIcon>
+                <MarkerContent>Thinking…</MarkerContent>
+              </Marker>
             {/if}
 
             {#if live.generation?.retry}
-              <p class="text-xs text-amber-700 dark:text-amber-400">
-                {#if showToolDetails}
-                  Model request failed, retrying: {live.generation.retry.error ?? 'temporary error'}
-                {:else}
-                  Temporary hiccup — trying again…
-                {/if}
-              </p>
+              <Alert class="border-amber-500/30 bg-amber-500/5 py-2 text-xs text-amber-700 dark:text-amber-400">
+                <AlertDescription class="text-amber-700 dark:text-amber-400">
+                  {#if showToolDetails}
+                    Model request failed, retrying: {live.generation.retry.error ?? 'temporary error'}
+                  {:else}
+                    Temporary hiccup — trying again…
+                  {/if}
+                </AlertDescription>
+              </Alert>
             {/if}
 
             {#if runFailure}
-              <div class="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
-                <div class="font-medium text-destructive">
+              <Alert variant="destructive" class="px-4 py-3 text-sm">
+                <AlertTitle class="text-destructive">
                   {#if showToolDetails}
                     Run ended without an answer: {runFailure.reason}
                   {:else}
                     {runFailureUserMessage(runFailure.reason)}
                   {/if}
-                </div>
+                </AlertTitle>
                 {#if showToolDetails && runFailure.detail}
-                  <div class="mt-1 break-words text-xs text-muted-foreground">{runFailure.detail}</div>
+                  <AlertDescription class="mt-1 break-words text-xs text-muted-foreground">{runFailure.detail}</AlertDescription>
                 {/if}
-              </div>
+              </Alert>
             {/if}
           {/if}
         </div>
       </div>
 
       {#if showJumpToLatest}
-        <button
-          type="button"
-          class="absolute bottom-3 left-1/2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-md transition hover:bg-accent hover:text-foreground"
-          onclick={() => scrollToBottom(true)}
-          aria-label="Jump to latest"
-          title="Jump to latest"
-        >
-          <ArrowDown class="h-4 w-4" />
-        </button>
+        <Tooltip.Root>
+          <Tooltip.Trigger>
+            {#snippet child({ props })}
+              <Button
+                {...props}
+                variant="outline"
+                size="icon-sm"
+                class="absolute bottom-3 left-1/2 h-8 w-8 -translate-x-1/2 rounded-full bg-background text-muted-foreground shadow-md"
+                onclick={() => scrollToBottom(true)}
+                aria-label="Jump to latest"
+              >
+                <ArrowDown class="h-4 w-4" />
+              </Button>
+            {/snippet}
+          </Tooltip.Trigger>
+          <Tooltip.Content>Jump to latest</Tooltip.Content>
+        </Tooltip.Root>
       {/if}
     </div>
 
@@ -1425,7 +1491,7 @@
       <div class="mx-auto w-full max-w-3xl">
         {#if inboxItems.length > 0}
           <div class="mb-2 flex flex-wrap items-center gap-1.5 px-1">
-            <span class="text-[11px] font-medium text-muted-foreground">Queued</span>
+            <span class="text-xs font-medium text-muted-foreground">Queued</span>
             {#each inboxItems as item (item.id)}
               <Badge variant="outline" class="max-w-[16rem] truncate bg-background font-normal">
                 {item.mode === 'write' ? 'display update' : `${item.mode}: ${inboxText(item)}`}
@@ -1436,62 +1502,61 @@
 
         <div bind:this={composerBox} class="relative">
           {#if slashOpen}
-            <div
+            <Command.Root
               id="slash-command-listbox"
-              role="listbox"
-              aria-label="Commands"
-              class="scroll-thin absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+              label="Commands"
+              value={slashSuggestions[activeSlashIndex]?.name ?? ''}
+              shouldFilter={false}
+              loop
+              class="absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 rounded-xl border shadow-lg"
             >
-              {#each slashSuggestions as command, index (command.name)}
-                <button
-                  type="button"
-                  id={`slash-command-${index}`}
-                  role="option"
-                  aria-selected={index === activeSlashIndex}
-                  class={cn(
-                    'flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
-                    index === activeSlashIndex && 'bg-accent text-accent-foreground'
-                  )}
-                  onmousedown={(event) => event.preventDefault()}
-                  onmouseenter={() => setSlashIndex(index)}
-                  onclick={() => void runSlashCommand(command)}
-                >
-                  <span class="shrink-0 font-mono text-sm">/{command.name}</span>
-                  <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{command.description}</span>
-                </button>
-              {/each}
-            </div>
+              <Command.List class="scroll-thin max-h-64">
+                {#each slashSuggestions as command, index (command.name)}
+                  <Command.Item
+                    id={`slash-command-${index}`}
+                    value={command.name}
+                    class="items-start gap-2 rounded-lg px-2.5 py-2 text-left"
+                    onmousedown={(event) => event.preventDefault()}
+                    onmouseenter={() => setSlashIndex(index)}
+                    onSelect={() => void runSlashCommand(command)}
+                  >
+                    <span class="shrink-0 font-mono text-sm">/{command.name}</span>
+                    <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{command.description}</span>
+                  </Command.Item>
+                {/each}
+              </Command.List>
+            </Command.Root>
           {:else if mentionOpen}
-            <div
+            <Command.Root
               id="skill-mention-listbox"
-              role="listbox"
-              aria-label="Skills"
-              class="scroll-thin absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+              label="Skills"
+              value={mentionSuggestions[activeMentionIndex]?.path ?? ''}
+              shouldFilter={false}
+              loop
+              class="absolute inset-x-0 bottom-full z-30 mb-2 max-h-64 rounded-xl border shadow-lg"
             >
-              {#each mentionSuggestions as skill, index (skill.path)}
-                <button
-                  type="button"
-                  id={`skill-mention-${index}`}
-                  role="option"
-                  aria-selected={index === activeMentionIndex}
-                  class={cn(
-                    'flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
-                    index === activeMentionIndex && 'bg-accent text-accent-foreground'
-                  )}
-                  onmousedown={(event) => event.preventDefault()}
-                  onmouseenter={() => setMentionIndex(index)}
-                  onclick={() => selectMention(skill)}
-                >
-                  <span class="shrink-0 font-mono text-sm">@{skill.name}</span>
-                  {#if skill.description}
-                    <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{skill.description}</span>
-                  {/if}
-                </button>
-              {/each}
-            </div>
+              <Command.List class="scroll-thin max-h-64">
+                {#each mentionSuggestions as skill, index (skill.path)}
+                  <Command.Item
+                    id={`skill-mention-${index}`}
+                    value={skill.path}
+                    class="items-start gap-2 rounded-lg px-2.5 py-2 text-left"
+                    onmousedown={(event) => event.preventDefault()}
+                    onmouseenter={() => setMentionIndex(index)}
+                    onSelect={() => selectMention(skill)}
+                  >
+                    <span class="shrink-0 font-mono text-sm">@{skill.name}</span>
+                    {#if skill.description}
+                      <span class="mt-0.5 min-w-0 flex-1 truncate text-xs text-muted-foreground">{skill.description}</span>
+                    {/if}
+                  </Command.Item>
+                {/each}
+              </Command.List>
+            </Command.Root>
           {/if}
           <form onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
             <InputGroup.Root class="rounded-[1.5rem] border-border/80 bg-popover shadow-sm">
+              <!-- field-sizing-content (Textarea base) auto-sizes height; flex-none keeps flex-1 from collapsing it. -->
               <InputGroup.Textarea
                 bind:ref={composerInput}
                 bind:value={chat.draft}
@@ -1507,7 +1572,7 @@
                 placeholder={selectedId ? 'Message your agent…' : 'Select a conversation…'}
                 aria-label="Message your agent"
                 rows={1}
-                class="max-h-48 min-h-[52px] px-4 py-3.5 text-[15px] leading-relaxed"
+                class="flex-none max-h-60 min-h-[52px] px-4 py-3.5 text-base leading-relaxed"
                 disabled={!selectedId}
               />
               <InputGroup.Addon align="block-end" class="flex-wrap justify-between gap-2">
@@ -1556,13 +1621,33 @@
                 </div>
                 <div class="ml-auto flex items-center gap-1.5">
                   {#if busy}
-                    <InputGroup.Button variant="outline" size="icon-sm" class="rounded-full" onclick={() => void abortRun()} aria-label="Stop" title="Stop">
-                      <Square />
-                    </InputGroup.Button>
+                    <Tooltip.Root>
+                      <Tooltip.Trigger>
+                        {#snippet child({ props })}
+                          <InputGroup.Button {...props} variant="outline" size="icon-sm" class="rounded-full" onclick={() => void abortRun()} aria-label="Stop">
+                            <Square />
+                          </InputGroup.Button>
+                        {/snippet}
+                      </Tooltip.Trigger>
+                      <Tooltip.Content>Stop</Tooltip.Content>
+                    </Tooltip.Root>
                   {/if}
-                  <InputGroup.Button type="submit" variant="default" size="icon-sm" class="rounded-full" disabled={!selectedId || !chat.draft.trim() || sending || busy || !chosenModel || !thinkingLevel} aria-label="Send message" title="Send">
-                    {#if sending}<LoaderCircle class="animate-spin" />{:else}<ArrowUp />{/if}
-                  </InputGroup.Button>
+                  <Tooltip.Root>
+                    <Tooltip.Trigger>
+                      {#snippet child({ props })}
+                        <InputGroup.Button type="submit" {...props}
+                          variant="default"
+                          size="icon-sm"
+                          class="rounded-full"
+                          disabled={!selectedId || !chat.draft.trim() || sending || busy || !chosenModel || !thinkingLevel}
+                          aria-label="Send message"
+                        >
+                          {#if sending}<Spinner />{:else}<ArrowUp />{/if}
+                        </InputGroup.Button>
+                      {/snippet}
+                    </Tooltip.Trigger>
+                    <Tooltip.Content>Send</Tooltip.Content>
+                  </Tooltip.Root>
                 </div>
               </InputGroup.Addon>
             </InputGroup.Root>

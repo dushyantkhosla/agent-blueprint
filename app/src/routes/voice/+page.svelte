@@ -7,7 +7,6 @@
     Brain,
     Check,
     ChevronDown,
-    LoaderCircle,
     LogOut,
     Menu,
     MessageSquare,
@@ -19,9 +18,11 @@
   } from '@lucide/svelte';
   import VoiceTranscript from '$lib/components/VoiceTranscript.svelte';
   import VoiceWaveform from '$lib/components/VoiceWaveform.svelte';
+  import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import * as Collapsible from '$lib/components/ui/collapsible';
+  import { Kbd } from '$lib/components/ui/kbd';
   import Dialog from '$lib/components/AppDialog.svelte';
   import {
     DropdownMenu,
@@ -30,6 +31,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
+  import { Spinner } from '$lib/components/ui/spinner';
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
@@ -406,7 +408,7 @@
         </DropdownMenuItem>
 
         <DropdownMenuSeparator />
-        <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div class="px-2 pb-1 pt-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
           Theme
         </div>
         {#each themeOptions as option (option.value)}
@@ -491,7 +493,9 @@
         <span class="flex flex-col items-center leading-tight">
           <span>{holding ? 'Release to send' : 'Hold to talk'}</span>
           {#if !holding}
-            <span class="mt-0.5 text-[11px] font-normal opacity-65">or hold down Space</span>
+            <span class="mt-0.5 flex items-center gap-1 text-xs font-normal opacity-65">
+              or hold down <Kbd>Space</Kbd>
+            </span>
           {/if}
         </span>
       </button>
@@ -509,13 +513,13 @@
           <Collapsible.Content class="absolute left-0 top-full w-full pt-2">
             <section
               bind:this={answerEl}
-              class="scroll-thin claude-prose h-[25dvh] w-full overflow-auto rounded-2xl border border-border/70 bg-popover px-4 py-3.5 text-left text-[15px] shadow-[0_2px_16px_-4px_rgba(0,0,0,0.08)]"
+              class="scroll-thin claude-prose h-[25dvh] w-full overflow-auto rounded-2xl border border-border/70 bg-popover px-4 py-3.5 text-left text-base shadow-[0_2px_16px_-4px_rgba(0,0,0,0.08)]"
               aria-label="Written answer"
             >
               {#each latestAnswer.view.sections as section (section.section)}
                 <div class={cn(section.section === 'detail' && 'mt-3 border-t border-border/60 pt-3')}>
                   {#if section.section === 'gist'}
-                    <div class="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                    <div class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-primary">
                       <AudioLines class="h-3 w-3" /> Spoken
                     </div>
                   {/if}
@@ -532,29 +536,27 @@
       {#if showStarters}
         <div class="mt-5 flex flex-wrap justify-center gap-2">
           {#each STARTERS as starter (starter)}
-            <button
-              type="button"
-              class="rounded-full border border-border/70 bg-popover/60 px-3.5 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <Button
+              variant="outline"
+              size="sm"
+              class="rounded-full border-border/70 bg-popover/60 text-xs font-normal text-muted-foreground"
               onclick={() => askStarter(starter)}
             >
               {starter}
-            </button>
+            </Button>
           {/each}
         </div>
       {/if}
 
       {#if alertText}
-        <p
-          class="mt-4 max-w-sm rounded-xl border border-destructive/30 bg-destructive/5 px-3.5 py-2 text-xs leading-relaxed text-destructive"
-          role="alert"
-        >
-          {alertText}
-        </p>
+        <Alert variant="destructive" class="mt-4 max-w-sm py-2 text-xs">
+          <AlertDescription>{alertText}</AlertDescription>
+        </Alert>
       {/if}
       {#if session.bridgeWarning}
-        <p class="mt-2 max-w-sm text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
-          {session.bridgeWarning}
-        </p>
+        <Alert class="mt-2 max-w-sm border-amber-500/30 bg-amber-500/5 py-2 text-xs text-amber-700 dark:text-amber-400">
+          <AlertDescription class="text-amber-700 dark:text-amber-400">{session.bridgeWarning}</AlertDescription>
+        </Alert>
       {/if}
       {#if showRetry}
         <Button
@@ -565,7 +567,7 @@
           disabled={booting && !bootError}
         >
           {#if booting && !bootError}
-            <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
+            <Spinner />
           {:else}
             <RotateCcw class="h-3.5 w-3.5" />
           {/if}
@@ -585,7 +587,7 @@
     <div class="min-h-32">
       {#if memoryLoading && memory.length === 0}
         <div class="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <LoaderCircle class="h-4 w-4 animate-spin" /> Loading…
+          <Spinner /> Loading…
         </div>
       {:else if memoryError && memory.length === 0}
         <div class="space-y-3 py-6 text-center">
@@ -605,7 +607,7 @@
           {#each memory as item (item.id)}
             <li class="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
               <div class="flex items-start gap-2">
-                <Badge variant="outline" class="mt-0.5 shrink-0 font-mono text-[10px]">{item.id}</Badge>
+                <Badge variant="outline" class="mt-0.5 shrink-0 font-mono text-xs">{item.id}</Badge>
                 <span class="min-w-0 flex-1 break-words">{item.text}</span>
               </div>
             </li>

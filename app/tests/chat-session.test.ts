@@ -909,4 +909,10 @@ describe('chat page wiring', () => {
     assert.match(page, /<Select\.Root type="single" items=\{themeOptions\}/);
     assert.match(page, /aria-label="Appearance"/);
   });
+
+  it('lets the composer textarea auto-size with field-sizing', () => {
+    const textarea = readFileSync(new URL('../src/lib/components/ui/textarea/textarea.svelte', import.meta.url), 'utf8');
+    assert.match(textarea, /field-sizing-content/);
+    assert.match(page, /rows=\{1\}\s+class="flex-none max-h-60/);
+  });
 });

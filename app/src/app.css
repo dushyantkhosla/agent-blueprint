@@ -58,6 +58,27 @@
   --app-font: "Geist Mono";
 }
 
+/* One root font size drives all rem-based typography and spacing app-wide. */
+:root {
+  --app-font-size: 15px;
+}
+:root[data-font-size="small"] {
+  --app-font-size: 14px;
+}
+:root[data-font-size="default"] {
+  --app-font-size: 15px;
+}
+:root[data-font-size="large"] {
+  --app-font-size: 16px;
+}
+:root[data-font-size="extra-large"] {
+  --app-font-size: 18px;
+}
+
+html {
+  font-size: var(--app-font-size);
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -117,7 +138,7 @@
 
 /* Markdown rendering inside chat bubbles */
 .markdown {
-  @apply text-sm leading-relaxed;
+  @apply text-base leading-relaxed;
 }
 .markdown > *:first-child {
   margin-top: 0;
@@ -258,7 +279,6 @@
 }
 
 .claude-prose .markdown {
-  font-size: 0.9375rem;
   line-height: 1.65;
 }
 

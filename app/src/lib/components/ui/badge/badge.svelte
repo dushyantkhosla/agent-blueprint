@@ -2,7 +2,7 @@
 	import { type VariantProps, tv } from "tailwind-variants";
 
 	export const badgeVariants = tv({
-		base: "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
+		base: "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium",
 		variants: {
 			variant: {
 				default: "border-transparent bg-primary text-primary-foreground",

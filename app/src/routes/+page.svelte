@@ -18,6 +18,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
+  import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
 
   let health = $state<{ agent: string; provider?: string; model: string } | null>(null);
@@ -76,7 +77,7 @@
         sideOffset={8}
         class="claude-theme max-h-[80vh] w-64 overflow-y-auto p-1.5"
       >
-        <div class="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div class="px-2 pb-1 pt-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
           Theme
         </div>
         {#each themeOptions as option (option.value)}
@@ -112,27 +113,29 @@
       <div class="grid gap-3 sm:grid-cols-2">
         <a
           href="/chat"
-          class="group flex flex-col gap-4 rounded-2xl border border-border/70 bg-popover/60 p-6 text-left transition hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          class="group block rounded-2xl text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
-              <MessageSquare class="h-5 w-5" aria-hidden="true" />
-            </div>
-            <span class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition group-hover:text-foreground">
-              Open Chat
-              <ArrowRight class="h-3.5 w-3.5 transition motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
-            </span>
-          </div>
-          <div>
-            <h2 class="text-lg font-semibold tracking-tight">Chat</h2>
-            <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
-              Type messages and read replies with the full transcript, memory, and artifacts.
-            </p>
-          </div>
-          <div class="mt-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span class="size-1.5 rounded-full bg-muted-foreground/50"></span>
-            Text only
-          </div>
+          <Card class="h-full gap-4 rounded-2xl border-border/70 bg-popover/60 p-6 shadow-none transition group-hover:border-border group-hover:bg-accent/50">
+            <CardHeader class="flex-row items-center justify-between gap-3 space-y-0 p-0">
+              <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+                <MessageSquare class="h-5 w-5" aria-hidden="true" />
+              </div>
+              <span class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition group-hover:text-foreground">
+                Open Chat
+                <ArrowRight class="h-3.5 w-3.5 transition motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
+              </span>
+            </CardHeader>
+            <CardContent class="space-y-1 p-0">
+              <CardTitle class="text-lg font-semibold tracking-tight">Chat</CardTitle>
+              <CardDescription class="leading-relaxed">
+                Type messages and read replies with the full transcript, memory, and artifacts.
+              </CardDescription>
+            </CardContent>
+            <CardContent class="mt-auto flex items-center gap-1.5 p-0 text-xs text-muted-foreground">
+              <span class="size-1.5 rounded-full bg-muted-foreground/50"></span>
+              Text only
+            </CardContent>
+          </Card>
         </a>
 
         <a
@@ -144,27 +147,29 @@
               // Storage may be unavailable; the voice screen still works without a greeting.
             }
           }}
-          class="group flex flex-col gap-4 rounded-2xl border border-border/70 bg-popover/60 p-6 text-left transition hover:border-primary/30 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          class="group block rounded-2xl text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-              <AudioLines class="h-5 w-5" aria-hidden="true" />
-            </div>
-            <span class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition group-hover:text-foreground">
-              Open Voice
-              <ArrowRight class="h-3.5 w-3.5 transition motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
-            </span>
-          </div>
-          <div>
-            <h2 class="text-lg font-semibold tracking-tight">Voice</h2>
-            <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
-              Speak naturally and hear replies. A minimal, hands-free voice screen.
-            </p>
-          </div>
-          <div class="mt-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span class="size-1.5 rounded-full bg-primary"></span>
-            Voice in · Voice out
-          </div>
+          <Card class="h-full gap-4 rounded-2xl border-border/70 bg-popover/60 p-6 shadow-none transition group-hover:border-primary/30 group-hover:bg-accent/50">
+            <CardHeader class="flex-row items-center justify-between gap-3 space-y-0 p-0">
+              <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+                <AudioLines class="h-5 w-5" aria-hidden="true" />
+              </div>
+              <span class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition group-hover:text-foreground">
+                Open Voice
+                <ArrowRight class="h-3.5 w-3.5 transition motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
+              </span>
+            </CardHeader>
+            <CardContent class="space-y-1 p-0">
+              <CardTitle class="text-lg font-semibold tracking-tight">Voice</CardTitle>
+              <CardDescription class="leading-relaxed">
+                Speak naturally and hear replies. A minimal, hands-free voice screen.
+              </CardDescription>
+            </CardContent>
+            <CardContent class="mt-auto flex items-center gap-1.5 p-0 text-xs text-muted-foreground">
+              <span class="size-1.5 rounded-full bg-primary"></span>
+              Voice in · Voice out
+            </CardContent>
+          </Card>
         </a>
       </div>
     </div>

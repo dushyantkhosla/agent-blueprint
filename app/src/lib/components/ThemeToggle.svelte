@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Check, Monitor, Moon, Sun } from '@lucide/svelte';
+  import { Monitor, Moon, Sun } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import {
     DropdownMenu,
     DropdownMenuContent,
-    DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
   import { cn } from '$lib/utils';
@@ -24,24 +25,21 @@
 </script>
 
 <DropdownMenu>
-  <DropdownMenuTrigger
-    class={cn(
-      'inline-flex h-8 w-8 items-center justify-center rounded-md border bg-background transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-      className
-    )}
-    aria-label="Theme"
-  >
-    <ActiveIcon class="h-4 w-4" aria-hidden="true" />
+  <DropdownMenuTrigger>
+    {#snippet child({ props })}
+      <Button {...props} variant="outline" size="icon-sm" class={cn('h-8 w-8', className)} aria-label="Theme">
+        <ActiveIcon class="h-4 w-4" aria-hidden="true" />
+      </Button>
+    {/snippet}
   </DropdownMenuTrigger>
   <DropdownMenuContent align="end">
-    {#each options as option (option.value)}
-      <DropdownMenuItem onSelect={() => theme.setPreference(option.value)}>
-        <option.icon class="h-4 w-4" aria-hidden="true" />
-        <span class="flex-1">{option.label}</span>
-        {#if theme.preference === option.value}
-          <Check class="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-        {/if}
-      </DropdownMenuItem>
-    {/each}
+    <DropdownMenuRadioGroup value={theme.preference} onValueChange={(value) => theme.setPreference(value as ThemePreference)}>
+      {#each options as option (option.value)}
+        <DropdownMenuRadioItem value={option.value}>
+          <option.icon class="h-4 w-4" aria-hidden="true" />
+          {option.label}
+        </DropdownMenuRadioItem>
+      {/each}
+    </DropdownMenuRadioGroup>
   </DropdownMenuContent>
 </DropdownMenu>

@@ -1,4 +1,11 @@
-import { FONT_STORAGE_KEY, normalizeFont, type FontPreset } from './font';
+import {
+  FONT_SIZE_STORAGE_KEY,
+  FONT_STORAGE_KEY,
+  normalizeFont,
+  normalizeFontSize,
+  type FontPreset,
+  type FontSize
+} from './font';
 import { LEGACY_PALETTE_STORAGE_KEY, PALETTE_STORAGE_KEY, normalizePalette, type Palette } from './palette';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -23,6 +30,7 @@ class ThemeController {
   preference = $state<ThemePreference>('system');
   palette = $state<Palette>('claude');
   font = $state<FontPreset>('jetbrains-mono');
+  fontSize = $state<FontSize>('default');
   systemDark = $state(false);
   resolved = $derived<ResolvedTheme>(
     this.preference === 'system' ? (this.systemDark ? 'dark' : 'light') : this.preference
@@ -38,6 +46,7 @@ class ThemeController {
     this.preference = readStoredPreference();
     this.palette = this.readPalette();
     this.font = this.readFont();
+    this.fontSize = this.readFontSize();
     this.media = window.matchMedia(DARK_QUERY);
     this.systemDark = this.media.matches;
     this.apply();
@@ -52,11 +61,13 @@ class ThemeController {
         event.key !== PALETTE_STORAGE_KEY &&
         event.key !== LEGACY_PALETTE_STORAGE_KEY &&
         event.key !== FONT_STORAGE_KEY &&
+        event.key !== FONT_SIZE_STORAGE_KEY &&
         event.key !== null
       ) return;
       this.preference = readStoredPreference();
       this.palette = this.readPalette();
       this.font = this.readFont();
+      this.fontSize = this.readFontSize();
       this.apply();
     };
 
@@ -100,6 +111,24 @@ class ThemeController {
     this.apply();
   }
 
+  setFontSize(value: string) {
+    this.fontSize = normalizeFontSize(value);
+    try {
+      localStorage.setItem(FONT_SIZE_STORAGE_KEY, this.fontSize);
+    } catch {
+      // Storage can be unavailable; the choice still applies for this session.
+    }
+    this.apply();
+  }
+
+  private readFontSize(): FontSize {
+    try {
+      return normalizeFontSize(localStorage.getItem(FONT_SIZE_STORAGE_KEY));
+    } catch {
+      return 'default';
+    }
+  }
+
   private readPalette(): Palette {
     try {
       return normalizePalette(localStorage.getItem(PALETTE_STORAGE_KEY) ?? localStorage.getItem(LEGACY_PALETTE_STORAGE_KEY));
@@ -122,6 +151,7 @@ class ThemeController {
     const root = document.documentElement;
     root.dataset.palette = this.palette;
     root.dataset.font = this.font;
+    root.dataset.fontSize = this.fontSize;
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
     document
